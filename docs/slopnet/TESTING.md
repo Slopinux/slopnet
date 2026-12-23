@@ -1,7 +1,7 @@
 # slopnet tests
 
-Shared rules, deadlines and quality gates: [TESTING.md](../TESTING.md). Statements that cite
-STATUS.md for a result from before 2026-12-22 mean [STATUS-ARCHIVE.md](../STATUS-ARCHIVE.md).
+Shared rules, deadlines and quality gates: [TESTING.md](https://github.com/Slopinux/slopinux/blob/main/docs/TESTING.md). Statements that cite
+STATUS.md for a result from before 2026-12-22 mean [STATUS-ARCHIVE.md](https://github.com/Slopinux/slopinux/blob/main/docs/STATUS-ARCHIVE.md).
 
 - `make slopnet-test` (part of `make check`) — every `slopnet` subcommand's success,
   usage-error (exit 2) and failure (exit 1) paths on the host. Read-only commands run
@@ -82,4 +82,4 @@ package.
 | `hostcaps-test` | nothing; it tests a program of the SDK |
 | `resolv-unit`, `resolv-fuzz`, `resolv-host-test` | `sloplibc`, whose resolver they test |
 | the Stage 10 and Live suites, `stage6-packages-test`, `locked-image-test`, `base-commands-test` | the images and packages |
-| `slopnet-test-slopcc`, `slopnet-unit-slopcc`, `slopnet-fuzz-slopcc`, `run-test-slopnet-slopcc`, the `slopcc` builds and comparisons | `slopcc`; phase 3C of [DECENTRALIZATION.md](../DECENTRALIZATION.md) decides where they run |
+| `slopnet-test-slopcc`, `slopnet-unit-slopcc`, `slopnet-fuzz-slopcc`, `run-test-slopnet-slopcc`, the `slopcc` builds and comparisons | `slopcc`; phase 3C of [DECENTRALIZATION.md](https://github.com/Slopinux/slopinux/blob/main/docs/DECENTRALIZATION.md) decides where they run |
