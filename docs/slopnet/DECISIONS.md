@@ -2,7 +2,7 @@
 
 Decisions that apply only to slopnet. Numbers are shared with every other
 decision file; the rules and the index of all decisions are in
-[docs/DECISIONS.md](../DECISIONS.md).
+[docs/DECISIONS.md](https://github.com/Slopinux/slopinux/blob/main/docs/DECISIONS.md).
 
 ---
 
@@ -330,7 +330,7 @@ decision file; the rules and the index of all decisions are in
 ## slopnet-001 — The network test images are the SDK's test image with slopnet's units
 
 - **Date:** 2026-12-23 · **Status:** the owner approved the step
-  ([DECENTRALIZATION.md](../DECENTRALIZATION.md), phase 4, D-258); the details are proposed for
+  ([DECENTRALIZATION.md](https://github.com/Slopinux/slopinux/blob/main/docs/DECENTRALIZATION.md), phase 4, D-258); the details are proposed for
   review.
 - **Problem:** `run-test-slopnet` and `run-test-slopnet-dhcp` are the only tests of slopnet on a
   real interface. Their images were made by `make-slopinit-initramfs.sh`, which needs eleven
