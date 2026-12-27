@@ -8,7 +8,7 @@ STATUS.md for a result from before 2026-12-22 mean [STATUS-ARCHIVE.md](https://g
   against the host's interfaces; commands that would change the network run only
   where the kernel refuses them, which the `hostcaps` guard below decides (not root
   and no `CAP_NET_ADMIN`; otherwise a SKIP line; AGENTS.md §7). The `lookup` command
-  line runs against the scripted DNS server (`scripts/dnsserver.py`); `up -n`
+  line runs against the scripted DNS server (`sdk/dnsserver.py`); `up -n`
   covers the shared parser's limits and diagnostics. The `resolv.conf` writer runs on
   a scratch file through `slopnet-parser-test write-resolv`: mode 0644 under umask
   000, 022, 077 and 777, a name without a directory, a stale or symlinked temporary
@@ -64,11 +64,11 @@ STATUS.md for a result from before 2026-12-22 mean [STATUS-ARCHIVE.md](https://g
   twice and deleted, `ping`, `slopnet up` from files in `/etc/slop/slopnet`, `/etc/resolv.conf`
   with mode 0644; a file with an error or that others control changes nothing; interfaces that
   do not exist, a closed port, `/etc/hosts` and no nameserver are refused or answered with the
-  documented text. `make run-tests` runs it in slopnet's own repository. In
-  `Slopinux/slopinux`, `make run-test-sdk` writes that repository and does the same, and
+  documented text. `make run-tests` runs it. In
+  `Slopinux/slopinux`, `make run-test-sdk` writes this repository from the copy there and does the same, and
   `make split-test-slopnet` runs host suites and `make release` there (D-249).
 
-## In slopnet's own repository
+## What runs here
 
 `make check` runs `slopnet-test`, `slopnet-unit`, `slopnet-fuzz`, `slopnet-initramfs-test`, GCC's
 analyzer for every C source, a second build of `slopnet` and `slopnet-parser-test`, and the check that
@@ -77,8 +77,10 @@ analyzer for every C source, a second build of `slopnet` and `slopnet-parser-tes
 
 ## Suites that stay in Slopinux/slopinux
 
-They need other components or whole images. After the move they run with the pinned `slopnet`
-package.
+They need other components or whole images. Until the images there take the published `slopnet` package,
+they build the copy of these files in that repository, which nobody edits any more. **So no test there sees
+a change that is made here.** Before the release of a changed program, run `run-test-slopsh` in a checkout of
+Slopinux/slopinux with `slopnet/` and `tests/slopnet/` from here copied over its own.
 
 | Suite | Needs |
 |---|---|

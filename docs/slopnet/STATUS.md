@@ -31,7 +31,7 @@ Only verified facts, current state only: replace outdated text, do not add a log
   broadcast flag; no DHCPv6 or IPv6 autoconfiguration of our own. Commands that
   change the network are tested only in QEMU; on the host only their refusal paths
   are checked, and only when the user is not root and holds no `CAP_NET_ADMIN`
-  (`scripts/hostcaps.py`, D-084; AGENTS.md §7). sloplibc has no `struct timeval`,
+  (`sdk/hostcaps.py`, D-084; AGENTS.md §7). sloplibc has no `struct timeval`,
   so a C caller of `SO_RCVTIMEO`/`SO_SNDTIMEO` declares it itself (docs/slopnet/README.md shows
   `poll` instead).
 - The `slopnet dhcp` QEMU test runs against QEMU's built-in DHCP server only; renewal,
@@ -42,6 +42,7 @@ Only verified facts, current state only: replace outdated text, do not add a log
 
 ## Next tasks
 
-1. Move to its own repository ([the steps](https://github.com/Slopinux/slopinux/blob/main/docs/DECENTRALIZATION.md#moving-a-component),
-   slopnet-001). The files are ready; the first release there is 0.1.1, because 0.1.0 was made here.
+1. 0.1.1 of 2026-12-27 is the first release from this repository, and it is in `dev`. Next, in
+   Slopinux/slopinux: use the published package and remove the copy of these files
+   ([the steps](https://github.com/Slopinux/slopinux/blob/main/docs/DECENTRALIZATION.md#moving-a-component), slopnet-001).
 2. Stage 7 for the limits listed above.
