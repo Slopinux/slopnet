@@ -9,6 +9,7 @@ usage: test_initramfs.py BUILD MKCPIO; all files are in a new directory in BUILD
 """
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -37,6 +38,8 @@ def main(top, outside):
         write(top / "base" / name, "of the base")
     for name in ("dev", "root", "tmp"):
         (top / "base" / name).mkdir()
+    (top / "base/bin/list").symlink_to("slopnet")
+    (top / "base/sbin").symlink_to("bin")
     subprocess.run([sys.executable, MKCPIO, top / "base", base], check=True,
                    stdout=subprocess.DEVNULL)
     write(top / "slopnet", "the program", 0o755)
@@ -73,7 +76,8 @@ def main(top, outside):
     expected = {"bin/slopnet": ("the program", 0o755), "bin/selftest": ("a script", 0o755),
                 "etc/hosts": ("second", 0o644),
                 "etc/slop/services/available/net.conf": ("a unit", 0o644),
-                "etc/slop/services/enabled/net.conf": "../available/net.conf"}
+                "etc/slop/services/enabled/net.conf": "../available/net.conf",
+                "bin/list": "slopnet", "sbin": "bin"}
     for order in ("", "one.ko\ntwo-b.ko\n"):
         write(kmods / "load-order", order)
         status, errors = build(overlay, second)
@@ -111,6 +115,15 @@ def main(top, outside):
     os.mkfifo(second / "pipe")
     refused("a FIFO", f"{entry}{second / 'pipe'}", overlay, second)
     (second / "pipe").unlink()
+    # copytree writes through a link that is in the base.
+    write(second / "bin/list", "a program")
+    refused("a link of the base", f"overlay entry would replace a link of the base: {second / 'bin/list'}",
+            overlay, second)
+    shutil.rmtree(second / "bin")
+    write(second / "sbin/list", "a program")
+    refused("a linked directory of the base",
+            f"overlay entry would replace a link of the base: {second / 'sbin'}", overlay, second)
+    shutil.rmtree(second / "sbin")
     refused("an overlay outside", f"overlay must be inside {ROOT}: {outside}", overlay, outside)
     (top / "link").symlink_to(outside)
     before = state()

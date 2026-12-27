@@ -68,6 +68,10 @@ def fill(tree, slopnet, kmods, names, units, overlays):
     for name in ["load-order", *names]:
         shutil.copy(kmods / name, modules / name)
     for overlay in overlays:
+        # copytree would write to what a link of the base points to.
+        for path in sorted(overlay.rglob("*")):
+            if (tree / path.relative_to(overlay)).is_symlink():
+                refuse(f"overlay entry would replace a link of the base: {path}")
         # As a link, should one have come in after the check: never what it points to.
         shutil.copytree(overlay, tree, symlinks=True, dirs_exist_ok=True)
     shutil.copy(slopnet, tree / "bin/slopnet")

@@ -207,8 +207,9 @@ def test_ping():
         (["ping", "127.0.0.1", "127.0.0.2"], "two hosts"),
     ]:
         expect_status(args, 2, f"ping rejects {what}")
-    expect_status(["ping", "-c", "1", "not-an-address"], 1,
-                  "ping of an unresolvable host fails", "not-an-address")
+    # Not a valid name, so that no DNS server of the host is asked for it.
+    expect_status(["ping", "-c", "1", "not..valid"], 1,
+                  "ping of an unresolvable host fails", "not..valid")
     targets = [(socket.AF_INET, "127.0.0.1")]
     if have_ipv6_loopback():
         targets.append((socket.AF_INET6, "::1"))

@@ -341,11 +341,12 @@ decision file; the rules and the index of all decisions are in
      network modules into it. The same rule makes the images here and in the new repository, so
      both suites move, with all their checks. The units and both guest accounts move too.
   2. The program that decides whether a host test may expect a refusal is now
-     `scripts/hostcaps.py` and in the SDK, for `slopbox` and `slopnet`. Rules pass its path as
+     `scripts/hostcaps.py` in Slopinux/slopinux and `sdk/hostcaps.py` in the SDK, for `slopbox` and `slopnet`. Rules pass its path as
      `HOSTCAPS`. Its test stays in Slopinux/slopinux. `slopbox-test` fails if the program is
      missing; before, that skipped the `insmod` case.
   3. `tests/slopnet/boot.sl` has what root can do to `lo`, and the refusals. It needs no card.
-  4. The first release is 0.1.0, and that number is only in `settings.mk`.
+  4. The first release from there is 0.1.1, because 0.1.0 was made in Slopinux/slopinux (D-275), and
+     that number is only in `settings.mk`.
 - **Alternatives:** leaving both suites in Slopinux/slopinux would mean that a change of slopnet
   is tested on a network only after its release. Adding the other programs to the SDK would give
   every component programs that only this image has, and does not use. A second image rule in
