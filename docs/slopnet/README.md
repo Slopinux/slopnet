@@ -323,14 +323,14 @@ int slop_tcp_connect_addrs(const struct slop_addr *addrs, size_t count,
   (`resolv-test`).
 - `make resolv-host-test`: `slop_resolve` and `slop_tcp_connect` against the scripted
   DNS server and TCP servers on loopback, as an ordinary user (see
-  [TESTING.md](../TESTING.md)).
+  [TESTING.md](https://github.com/Slopinux/slopinux/blob/main/docs/TESTING.md)).
 - `make run-test-slopnet` and `make run-test-slopnet-dhcp`: QEMU boots with a virtio
   card on QEMU user networking, configured statically or by DHCP. Lookups and TCP
   connections run as root and again as the test account `sloptest` (uid 1000), also
   through a system `resolv.conf` that a third account owns, in a directory laid out
   like systemd-resolved's (`/run/stub/resolve`). The DHCP boot ends by stopping the
   `dhcp` unit and checking that the lease address and default route are gone and the
-  configured static nameserver is restored. See [TESTING.md](../TESTING.md).
+  configured static nameserver is restored. See [TESTING.md](https://github.com/Slopinux/slopinux/blob/main/docs/TESTING.md).
 
 ## Development boot
 
