@@ -103,35 +103,40 @@ int nl_attr_next(struct slop_cursor *attrs, struct nlattr *out)
     return out->value.failed ? -1 : 1;
 }
 
+/* Take the next message of a datagram: 1, 0 at its end, or -EBADMSG. */
+static int next_message(struct slop_cursor *c, struct nlmsghdr *h, struct nlmsg *msg)
+{
+    size_t pad;
+
+    if (slop_cur_left(c) == 0)
+        return 0;
+    if (slop_cur_left(c) < sizeof *h)
+        return -EBADMSG;
+    h->nlmsg_len = slop_cur_ne32(c);
+    h->nlmsg_type = slop_cur_ne16(c);
+    h->nlmsg_flags = slop_cur_ne16(c);
+    h->nlmsg_seq = slop_cur_ne32(c);
+    h->nlmsg_pid = slop_cur_ne32(c);
+    if (h->nlmsg_len < sizeof *h || h->nlmsg_len - sizeof *h > slop_cur_left(c))
+        return -EBADMSG;
+    msg->type = h->nlmsg_type;
+    msg->flags = h->nlmsg_flags;
+    msg->body = slop_cur_sub(c, h->nlmsg_len - sizeof *h);
+    pad = NL_ALIGN(h->nlmsg_len) - h->nlmsg_len;
+    slop_cur_skip(c, pad < slop_cur_left(c) ? pad : slop_cur_left(c));
+    return msg->body.failed ? -EBADMSG : 1;
+}
+
 int nl_parse(const void *buf, size_t len, uint32_t seq, uint32_t pid,
              nl_msg_fn fn, void *ctx)
 {
     struct slop_cursor c;
+    struct nlmsghdr h;
+    struct nlmsg msg;
+    int next;
 
     slop_cur_init(&c, buf, len);
-    while (slop_cur_left(&c) > 0) {
-        struct nlmsghdr h;
-        struct nlmsg msg;
-        size_t body_len;
-        size_t pad;
-
-        if (slop_cur_left(&c) < sizeof h)
-            return -EBADMSG;
-        h.nlmsg_len = slop_cur_ne32(&c);
-        h.nlmsg_type = slop_cur_ne16(&c);
-        h.nlmsg_flags = slop_cur_ne16(&c);
-        h.nlmsg_seq = slop_cur_ne32(&c);
-        h.nlmsg_pid = slop_cur_ne32(&c);
-        if (h.nlmsg_len < sizeof h || h.nlmsg_len - sizeof h > slop_cur_left(&c))
-            return -EBADMSG;
-        body_len = h.nlmsg_len - sizeof h;
-        msg.type = h.nlmsg_type;
-        msg.flags = h.nlmsg_flags;
-        msg.body = slop_cur_sub(&c, body_len);
-        pad = NL_ALIGN(h.nlmsg_len) - h.nlmsg_len;
-        slop_cur_skip(&c, pad < slop_cur_left(&c) ? pad : slop_cur_left(&c));
-        if (msg.body.failed)
-            return -EBADMSG;
+    while ((next = next_message(&c, &h, &msg)) == 1) {
         if (h.nlmsg_seq != seq || h.nlmsg_pid != pid)
             continue; /* not a reply to this request */
         if (h.nlmsg_type == NLMSG_DONE)
@@ -160,10 +165,32 @@ int nl_parse(const void *buf, size_t len, uint32_t seq, uint32_t pid,
         if ((h.nlmsg_flags & NLM_F_MULTI) == 0)
             return 1; /* a single-message reply is complete */
     }
-    return 0;
+    return next;
+}
+
+int nl_parse_events(const void *buf, size_t len, nl_msg_fn fn, void *ctx)
+{
+    struct slop_cursor c;
+    struct nlmsghdr h;
+    struct nlmsg msg;
+    int next;
+
+    slop_cur_init(&c, buf, len);
+    while ((next = next_message(&c, &h, &msg)) == 1) {
+        int ret = fn(&msg, ctx);
+
+        if (ret < 0)
+            return ret;
+    }
+    return next;
 }
 
 int nl_open(struct nl *nl)
+{
+    return nl_open_events(nl, 0);
+}
+
+int nl_open_events(struct nl *nl, uint32_t groups)
 {
     struct sockaddr_nl addr;
     socklen_t len = sizeof addr;
@@ -175,6 +202,7 @@ int nl_open(struct nl *nl)
         return -errno;
     memset(&addr, 0, sizeof addr);
     addr.nl_family = AF_NETLINK;
+    addr.nl_groups = groups;
     if (bind(fd, (struct sockaddr *)&addr, sizeof addr) < 0 ||
         getsockname(fd, (struct sockaddr *)&addr, &len) < 0) {
         int saved = errno;
@@ -195,9 +223,29 @@ void nl_close(struct nl *nl)
     nl->fd = -1;
 }
 
+/* What a socket has received; one datagram is read and parsed at a time. */
+static _Alignas(4) uint8_t reply[NL_RECV_SIZE];
+
+int nl_read_events(struct nl *nl, nl_msg_fn fn, void *ctx)
+{
+    struct sockaddr_nl from;
+    socklen_t from_len = sizeof from;
+    ssize_t n = recvfrom(nl->fd, reply, sizeof reply, MSG_TRUNC | MSG_DONTWAIT,
+                         (struct sockaddr *)&from, &from_len);
+    int ret;
+
+    if (n < 0)
+        return errno == EAGAIN ? 0 : -errno;
+    if ((size_t)n > sizeof reply)
+        return -EMSGSIZE;
+    if (from.nl_pid != 0)
+        return 1; /* only the kernel sends events */
+    ret = nl_parse_events(reply, (size_t)n, fn, ctx);
+    return ret < 0 ? ret : 1;
+}
+
 int nl_talk(struct nl *nl, struct nlreq *r, nl_msg_fn fn, void *ctx)
 {
-    static _Alignas(4) uint8_t reply[NL_RECV_SIZE];
     struct sockaddr_nl kernel;
     uint32_t seq;
 

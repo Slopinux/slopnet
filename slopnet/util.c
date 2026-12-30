@@ -147,3 +147,16 @@ void net_clean_name(const uint8_t *in, size_t len, char *out, size_t size)
         out[i] = (in[i] >= 0x21 && in[i] <= 0x7e) ? (char)in[i] : '?';
     out[i] = '\0';
 }
+
+uint16_t net_checksum(const uint8_t *data, size_t len)
+{
+    uint32_t sum = 0;
+
+    for (size_t i = 0; i + 1 < len; i += 2)
+        sum += (uint32_t)((data[i] << 8) | data[i + 1]);
+    if (len & 1)
+        sum += (uint32_t)data[len - 1] << 8;
+    while (sum >> 16)
+        sum = (sum & 0xffff) + (sum >> 16);
+    return (uint16_t)~sum;
+}

@@ -114,18 +114,32 @@ links=UP/ALL addresses=N default=FAMILIES nameservers=N result=ok|problem [missi
 - `missing=` names each count that is zero: `link`, `address`, `default-route` or
   `nameserver`.
 
-The command exits 0 for `ok` and 1 for `problem`.
+The command exits 0 for `ok` and 1 for `problem`. It looks only at what is set and sends
+nothing, so `ok` does not say that anything can be reached: `slopnet ping` does.
 
 ### `slopnet dhcp [IFACE]`
 
 This command keeps an IPv4 lease on IFACE. IFACE defaults to the one interface whose
-file says `method = dhcp`. It runs until it is stopped: the image runs it as a
+file says `method = dhcp`. It runs until it is stopped, and asks the server
+again when the cable is plugged in ([the link](#behaviour)). The image runs it as a
 `simple` service with `restart = always`. It prints one line per change:
 
 ```
 slopnet dhcp: IFACE: bound ADDR/LEN [via ROUTER] lease SECONDS|infinite
-slopnet dhcp: IFACE: lease of ADDR ended; address removed
+slopnet dhcp: IFACE: lease of ADDR ended[; address removed]
 ```
+
+The log says only what was done: `via ROUTER` is there only if that is the default route
+now, and `address removed` only if the command removed it. An error has its own line. A
+renewal that changes nothing prints nothing, and does not write `/etc/resolv.conf`.
+
+A renewed lease may have another router, mask or name server. What is new is set before what
+it replaces goes, so the interface always has its address, and always a default route if only
+the router changes. Without a router in the new lease the old default route goes. If the
+interface already has a default route that is not from DHCP, or another interface has one, that
+one stays and an error says so. The router may be outside the subnet of the address, also with the
+mask /32: the route says that it is on this interface (`RTNH_F_ONLINK`). For a `gateway` in
+a configuration file that is still an error, because there it is more likely a typing mistake.
 
 While a lease is applied and has option 6 (DNS servers), the command replaces
 `/etc/resolv.conf` with the lease's nameservers. On lease expiry, a NAK, or exit after
@@ -190,8 +204,10 @@ options are ignored. `slopnet up` replaces the file with its configured nameserv
 `slopnet dhcp` replaces it with a lease's nameservers while the lease has option 6;
 when the lease ends, the client stops, or a later lease has no nameservers, it
 restores the nameservers from `/etc/slop/slopnet` (or an empty list) if it had replaced
-the file. The writer creates `/etc/resolv.conf.slopnet` with mode 0644 whatever the
-umask, write it, `fsync` it, rename it into place and `fsync` `/etc`, so a reader
+the file. If the file is already exactly what would be written, with mode 0644 and owned by the
+caller, it is left alone. Otherwise the writer creates `/etc/resolv.conf.slopnet` with
+mode 0644 whatever the
+umask, writes it, `fsync`s it, renames it into place and `fsync`s `/etc`, so a reader
 never sees a half-written file, the file is never writable by group or others, a
 crash does not leave an empty one, and once the file is written without an error
 the rename is on disk too, so a crash right after does not bring back the old one
@@ -222,13 +238,27 @@ There are no search domains, no cache, no EDNS and no DNSSEC. Environment variab
 are not read.
 
 **DHCP client** (RFC 2131/2132). It moves through these states: INIT → SELECTING →
-REQUESTING → BOUND → RENEWING (at T1) → REBINDING (at T2) → INIT when the lease ends.
+REQUESTING → BOUND → RENEWING (at T1) → REBINDING (at T2) → INIT when the lease ends. When
+the link comes back with a lease: INIT-REBOOT → REBOOTING → BOUND or INIT.
 
 - **Timers.** Retransmissions wait 4 s, doubling up to 64 s, with no random jitter.
   REQUEST gives up after 4 tries.
 - **Renewing.** While renewing or rebinding, a request is repeated after half the time
   left, but at least 60 s.
-- **NAK.** A NAK restarts the client after 4 s. The address is removed first if one
+- **The link.** Without a carrier (no cable, or the interface is set down) nothing is sent. The
+  address stays until the lease ends. When the link comes back, the client sets the address and
+  the default route again and asks at once whether the lease still holds. The answer decides:
+  - An ACK confirms the lease. Nothing changes, and nothing is printed.
+  - A NAK, the usual answer of another network, ends the lease. The address goes, and the client
+    asks for a new one at once.
+  - Without an answer for 4 s the client asks for a new address, but **keeps the old one until it
+    gets another lease or the old lease ends**. The DHCP server may just be away for a while. So in
+    another network without any DHCP server the old address stays, and nothing can be reached
+    (slopnet-003).
+
+  Without a lease the first request goes out as soon as there is a link. A link that comes and goes
+  causes one request in 4 s at most.
+- **NAK.** A NAK while renewing or requesting restarts the client after 4 s. The address is removed first if one
   was applied.
 - **Stopping.** SIGTERM and SIGINT are blocked and read through a `signalfd` in the
   poll loop (sloplibc has no asynchronous handlers). Any exit after a lease removes
@@ -236,11 +266,13 @@ REQUESTING → BOUND → RENEWING (at T1) → REBINDING (at T2) → INIT when th
   replaced `/etc/resolv.conf`.
 - **T1 and T2.** They default to 0.5 and 0.875 of the lease. The server's values are
   used only if they are in order.
+- **Very short leases.** A lease below 10 s is not used, with one message about it, and the server's T1 is not used if
+  it is below 5 s. So a server cannot make the client renew more often than every 5 s (slopnet-002).
 - **Offers.** The first usable offer wins. An offer is refused if it has no server ID,
   no lease time, a zero-length prefix, or an address that is not usable unicast.
 - **No subnet mask.** The address class decides the prefix.
 
-Not supported: option overload, relays, INIT-REBOOT, DHCPINFORM, DECLINE (no
+Not supported: option overload, relays, DHCPINFORM, DECLINE (no
 address-conflict probe), more than one router, DHCPv6 and IPv6 autoconfiguration
 beyond the kernel's own.
 
@@ -316,7 +348,8 @@ int slop_tcp_connect_addrs(const struct slop_addr *addrs, size_t count,
   run only where the kernel refuses them (not root, no `CAP_NET_ADMIN`).
 - `make slopnet-unit`: hand-made netlink and DHCP cases. These include malformed
   messages and the DHCP client run against a simulated clock and server.
-- `make slopnet-fuzz`: 12,000 generated inputs per parser (netlink, DHCP). The test
+- `make slopnet-fuzz`: 12,000 generated inputs per parser (netlink, DHCP), and 12,000 runs of
+  the DHCP client against a server that answers at random. The test
   binary is built with UBSan traps.
 - `make resolv-unit` / `resolv-fuzz`: sloplibc's DNS parser with hand-made replies
   and 12,000 generated ones, plus the API's argument handling, built with UBSan traps
@@ -324,6 +357,8 @@ int slop_tcp_connect_addrs(const struct slop_addr *addrs, size_t count,
 - `make resolv-host-test`: `slop_resolve` and `slop_tcp_connect` against the scripted
   DNS server and TCP servers on loopback, as an ordinary user (see
   [TESTING.md](https://github.com/Slopinux/slopinux/blob/main/docs/TESTING.md)).
+- `make run-test-slopnet-lease`: `slopnet dhcp` in QEMU against a DHCP server of the test's own,
+  which changes its answers ([TESTING.md](TESTING.md)).
 - `make run-test-slopnet` and `make run-test-slopnet-dhcp`: QEMU boots with a virtio
   card on QEMU user networking, configured statically or by DHCP. Lookups and TCP
   connections run as root and again as the test account `sloptest` (uid 1000), also

@@ -14,6 +14,8 @@
 
 #define NETLINK_ROUTE 0
 
+#define RTMGRP_LINK 1 /* the multicast group for changes of a link */
+
 #define NLMSG_NOOP  1
 #define NLMSG_ERROR 2
 #define NLMSG_DONE  3
@@ -52,6 +54,7 @@
 #define RTA_TABLE    15
 
 #define RT_TABLE_MAIN 254
+#define RTPROT_UNSPEC 0
 #define RTPROT_KERNEL 2
 #define RTPROT_BOOT   3
 #define RTPROT_STATIC 4
@@ -61,6 +64,7 @@
 #define RT_SCOPE_LINK     253
 #define RT_SCOPE_HOST     254
 #define RTN_UNICAST 1
+#define RTNH_F_ONLINK 4 /* the gateway is on the link, whatever the addresses say */
 
 struct nlmsghdr {
     uint32_t nlmsg_len;
@@ -137,6 +141,10 @@ typedef int (*nl_msg_fn)(const struct nlmsg *msg, void *ctx);
 int nl_parse(const void *buf, size_t len, uint32_t seq, uint32_t pid,
              nl_msg_fn fn, void *ctx);
 
+/* The same for a datagram of a multicast group, whose messages answer no request: fn sees
+ * each one. Returns 0, a negative return of fn, or -EBADMSG. */
+int nl_parse_events(const void *buf, size_t len, nl_msg_fn fn, void *ctx);
+
 /* One attribute of a family message; nl_attr_next returns 1, 0 at the end or -1. */
 struct nlattr {
     uint16_t type;
@@ -152,11 +160,25 @@ struct nl {
 
 /* Open a NETLINK_ROUTE socket. Returns 0 or a negative errno. */
 int nl_open(struct nl *nl);
+/* The same for a socket that receives what the kernel sends to multicast groups. */
+int nl_open_events(struct nl *nl, uint32_t groups);
+/* Read one waiting datagram of such a socket. Returns 1, 0 if there is none, or a
+ * negative errno; -ENOBUFS or -EMSGSIZE mean that events are lost. */
+int nl_read_events(struct nl *nl, nl_msg_fn fn, void *ctx);
 void nl_close(struct nl *nl);
 /*
  * Send a request and read its whole reply. fn sees each data message (NULL for
  * requests that only expect an acknowledgement). Returns 0 or a negative errno.
  */
 int nl_talk(struct nl *nl, struct nlreq *r, nl_msg_fn fn, void *ctx);
+
+/* What the events of an interface's link said (link.c). */
+struct link_watch {
+    unsigned int index;
+    int was_down;   /* it had no link at some moment */
+    int up;         /* what the last event said */
+};
+/* Take one message into the struct link_watch that ctx points to. */
+int net_link_event(const struct nlmsg *msg, void *ctx);
 
 #endif

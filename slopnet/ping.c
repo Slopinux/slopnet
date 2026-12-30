@@ -36,20 +36,6 @@ static long long now_us(void)
     return (long long)ts.tv_sec * 1000000LL + ts.tv_nsec / 1000;
 }
 
-/* RFC 1071 Internet checksum. */
-static uint16_t checksum(const uint8_t *data, size_t len)
-{
-    uint32_t sum = 0;
-
-    for (size_t i = 0; i + 1 < len; i += 2)
-        sum += (uint32_t)((data[i] << 8) | data[i + 1]);
-    if (len & 1)
-        sum += (uint32_t)data[len - 1] << 8;
-    while (sum >> 16)
-        sum = (sum & 0xffff) + (sum >> 16);
-    return (uint16_t)~sum;
-}
-
 struct pinger {
     int fd;
     int raw;
@@ -93,7 +79,7 @@ static int send_echo(struct pinger *p, uint16_t seq)
         packet[i] = (uint8_t)i;
     /* The kernel fills in ICMPv6 and ping-socket checksums itself. */
     if (p->family == AF_INET && p->raw) {
-        sum = checksum(packet, sizeof packet);
+        sum = net_checksum(packet, sizeof packet);
         packet[2] = (uint8_t)(sum >> 8);
         packet[3] = (uint8_t)sum;
     }

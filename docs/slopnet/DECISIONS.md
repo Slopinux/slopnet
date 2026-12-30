@@ -359,3 +359,42 @@ decision file; the rules and the index of all decisions are in
   - `make run-tests` there needs the modules of `KERNEL`, as it does here (D-071).
   - The rule for the network modules is also used by other images here. It moves to the top
     `Makefile` when `slopnet/` is removed.
+
+## slopnet-002 — A lease below 10 s is not used
+
+- **Date:** 2026-12-30 · **Status:** proposed for review (issue #5).
+- **Problem:** a server that gave leases of 1 s got 1,015 requests in a minute. Each answer wrote
+  `/etc/resolv.conf` with `fsync` and a line in the journal, 88 MiB in all.
+- **Choice:** the client does not use a lease below 10 s. It says so once, and asks again after a pause that grows up to
+  64 s. If the server makes the present lease so short, the client gives the address up at once: it may belong to
+  somebody else a second later. It does not use a T1 below 5 s, so it renews every 5 s at most. A renewal that changes
+  nothing is not logged, and `/etc/resolv.conf` is written only if it would become different.
+- **Alternatives:** counting such a lease as 10 s, which was the first proposal, uses an address that the server
+  may have given to somebody else (RFC 2131 §4.4.5; found in the review of #8). Giving the address up after 1 s and
+  waiting then would switch the network on and off all the time.
+- **Limits:** a computer has no network if its server gives only such leases. Real servers give minutes or more.
+
+## slopnet-003 — What happens to a lease when the link comes back
+
+- **Date:** 2026-12-30 · **Status:** proposed for review (issues #3 and #7). It changes two
+  points of D-073: INIT-REBOOT is used, and there is a packet socket for one case.
+- **Problem:** the client did not watch the link. In another network it kept an address that was
+  of no use there, until half the lease was over.
+- **Choice:**
+  1. The client listens to the kernel's link messages (rtnetlink, `RTMGRP_LINK`). With a lease
+     it sends the REQUEST of RFC 2131's INIT-REBOOT when the link is back.
+  2. A NAK ends the lease at once. Without an answer for 4 s the client starts with a DISCOVER, but the
+     old address stays until another lease replaces it or its time is over. RFC 2131 §3.2 allows that.
+  3. While an old address is set, a DISCOVER or such a REQUEST goes out through a packet socket with
+     the source 0.0.0.0. The kernel would use the old address, and a router that checks where a
+     packet can come from drops that in another network.
+  4. A returning link causes a message no sooner than 4 s after the last one, as for an
+     unanswered request.
+- **Alternatives:** to remove the address without an answer would cut off a computer whose DHCP
+  server is away while the rest of its network works, for example after a switch restarts. To remove it
+  as soon as the link is lost would break connections each time a cable has a bad contact.
+- **Limits:** in another network without a DHCP server the old address stays until the lease
+  ends, and `slopnet check` says `ok`. The old address may belong to another computer there; there is
+  no ARP probe. If the kernel reports a link that was lost for less than about a second only as
+  being there, the client does not notice it. A server whose own address is the old address of the
+  client is not heard until the lease ends.

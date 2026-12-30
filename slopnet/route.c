@@ -57,26 +57,31 @@ static int read_addr(struct slop_cursor *value, int family, struct slop_addr *ou
     return 1;
 }
 
-static int show_one(const struct nlmsg *msg, void *ctx)
+/* A unicast route of the main table, as the kernel reports it. */
+struct route {
+    int family;
+    int dst_len;
+    struct slop_addr dst;
+    int have_gateway;
+    struct slop_addr gateway;
+    int have_src;
+    struct slop_addr src;
+    uint32_t oif;              /* 0: none */
+    int have_metric;
+    uint32_t metric;
+    uint8_t protocol;
+    uint8_t scope;
+};
+
+/* 1 with the route in r, 0 for any other message, -EBADMSG if it is malformed. */
+static int read_route(const struct nlmsg *msg, struct route *r)
 {
     struct slop_cursor body = msg->body;
     struct rtmsg rt;
     struct nlattr attr;
-    struct slop_addr dst;
-    struct slop_addr gateway;
-    struct slop_addr src;
-    int have_gateway = 0;
-    int have_src = 0;
-    int have_metric = 0;
     uint32_t table;
-    uint32_t oif = 0;
-    uint32_t metric = 0;
-    char name[IF_NAMESIZE];
-    char text[INET6_ADDRSTRLEN];
-    char buf[8];
     int ret;
 
-    (void)ctx;
     if (msg->type != RTM_NEWROUTE)
         return 0;
     slop_cur_bytes(&body, &rt, sizeof rt);
@@ -84,67 +89,90 @@ static int show_one(const struct nlmsg *msg, void *ctx)
         return -EBADMSG;
     if (rt.rtm_family != AF_INET && rt.rtm_family != AF_INET6)
         return 0;
-    memset(&dst, 0, sizeof dst);
-    dst.family = rt.rtm_family;
+    memset(r, 0, sizeof *r);
+    r->family = rt.rtm_family;
+    r->dst_len = rt.rtm_dst_len;
+    r->dst.family = rt.rtm_family;
+    r->protocol = rt.rtm_protocol;
+    r->scope = rt.rtm_scope;
     table = rt.rtm_table;
     while ((ret = nl_attr_next(&body, &attr)) == 1) {
         if (attr.type == RTA_DST) {
-            (void)read_addr(&attr.value, rt.rtm_family, &dst);
+            (void)read_addr(&attr.value, rt.rtm_family, &r->dst);
         } else if (attr.type == RTA_GATEWAY) {
-            have_gateway = read_addr(&attr.value, rt.rtm_family, &gateway);
+            r->have_gateway = read_addr(&attr.value, rt.rtm_family, &r->gateway);
         } else if (attr.type == RTA_PREFSRC) {
-            have_src = read_addr(&attr.value, rt.rtm_family, &src);
+            r->have_src = read_addr(&attr.value, rt.rtm_family, &r->src);
         } else if (attr.type == RTA_OIF && attr.value.len == 4) {
-            oif = slop_cur_ne32(&attr.value);
+            r->oif = slop_cur_ne32(&attr.value);
         } else if (attr.type == RTA_PRIORITY && attr.value.len == 4) {
-            metric = slop_cur_ne32(&attr.value);
-            have_metric = 1;
+            r->metric = slop_cur_ne32(&attr.value);
+            r->have_metric = 1;
         } else if (attr.type == RTA_TABLE && attr.value.len == 4) {
             table = slop_cur_ne32(&attr.value);
         }
     }
     if (ret < 0)
         return -EBADMSG;
-    if (table != RT_TABLE_MAIN || rt.rtm_type != RTN_UNICAST)
-        return 0;
-    (void)printf("%s ", rt.rtm_family == AF_INET ? "inet" : "inet6");
-    if (rt.rtm_dst_len == 0)
+    return table == RT_TABLE_MAIN && rt.rtm_type == RTN_UNICAST;
+}
+
+static int show_one(const struct nlmsg *msg, void *ctx)
+{
+    struct route r;
+    char name[IF_NAMESIZE];
+    char text[INET6_ADDRSTRLEN];
+    char buf[8];
+    int ret = read_route(msg, &r);
+
+    (void)ctx;
+    if (ret <= 0)
+        return ret;
+    (void)printf("%s ", r.family == AF_INET ? "inet" : "inet6");
+    if (r.dst_len == 0)
         (void)fputs("default", stdout);
     else
-        (void)printf("%s/%u", net_addr_text(&dst, text), (unsigned int)rt.rtm_dst_len);
-    if (have_gateway)
-        (void)printf(" via=%s", net_addr_text(&gateway, text));
-    if (oif != 0) {
-        if (if_indextoname(oif, name) == NULL)
-            (void)snprintf(name, sizeof name, "if%u", (unsigned int)oif);
+        (void)printf("%s/%d", net_addr_text(&r.dst, text), r.dst_len);
+    if (r.have_gateway)
+        (void)printf(" via=%s", net_addr_text(&r.gateway, text));
+    if (r.oif != 0) {
+        if (if_indextoname(r.oif, name) == NULL)
+            (void)snprintf(name, sizeof name, "if%u", (unsigned int)r.oif);
         (void)printf(" dev=%s", name);
     }
-    (void)printf(" proto=%s", proto_name(rt.rtm_protocol, buf));
-    (void)printf(" scope=%s", scope_name(rt.rtm_scope, buf));
-    if (have_src)
-        (void)printf(" src=%s", net_addr_text(&src, text));
-    if (have_metric)
-        (void)printf(" metric=%u", (unsigned int)metric);
+    (void)printf(" proto=%s", proto_name(r.protocol, buf));
+    (void)printf(" scope=%s", scope_name(r.scope, buf));
+    if (r.have_src)
+        (void)printf(" src=%s", net_addr_text(&r.src, text));
+    if (r.have_metric)
+        (void)printf(" metric=%u", (unsigned int)r.metric);
     (void)putchar('\n');
     return 0;
+}
+
+/* Ask for every route; fn sees each message. 0 or a negative errno. */
+static int dump_routes(struct nl *nl, nl_msg_fn fn, void *ctx)
+{
+    struct nlreq req;
+    struct rtmsg rt;
+
+    memset(&rt, 0, sizeof rt);
+    rt.rtm_family = AF_UNSPEC;
+    nlreq_init(&req, RTM_GETROUTE, NLM_F_DUMP);
+    nlreq_put(&req, &rt, sizeof rt);
+    return nl_talk(nl, &req, fn, ctx);
 }
 
 static int route_show(void)
 {
     struct nl nl;
-    struct nlreq req;
-    struct rtmsg rt;
     int ret = nl_open(&nl);
 
     if (ret < 0) {
         net_error("netlink: %s", strerror(-ret));
         return NET_FAIL;
     }
-    memset(&rt, 0, sizeof rt);
-    rt.rtm_family = AF_UNSPEC;
-    nlreq_init(&req, RTM_GETROUTE, NLM_F_DUMP);
-    nlreq_put(&req, &rt, sizeof rt);
-    ret = nl_talk(&nl, &req, show_one, NULL);
+    ret = dump_routes(&nl, show_one, NULL);
     nl_close(&nl);
     if (ret < 0) {
         net_error("listing routes: %s", strerror(-ret));
@@ -155,9 +183,10 @@ static int route_show(void)
     return NET_OK;
 }
 
-int net_route_change(int add, const struct slop_addr *dst, int dst_len,
-                     const struct slop_addr *gateway, unsigned int index,
-                     unsigned int metric, int protocol)
+/* One request about one route: type RTM_NEWROUTE, with NLM_F_* flags, or RTM_DELROUTE. */
+static int change(uint16_t type, int flags, const struct slop_addr *dst, int dst_len,
+                  const struct slop_addr *gateway, unsigned int index, unsigned int metric,
+                  int protocol, uint32_t route_flags)
 {
     struct nl nl;
     struct nlreq req;
@@ -173,15 +202,16 @@ int net_route_change(int add, const struct slop_addr *dst, int dst_len,
     rt.rtm_dst_len = (uint8_t)dst_len;
     rt.rtm_table = RT_TABLE_MAIN;
     rt.rtm_type = RTN_UNICAST;
-    if (add) {
+    rt.rtm_flags = route_flags;
+    if (type == RTM_NEWROUTE) {
         rt.rtm_protocol = (uint8_t)protocol;
         rt.rtm_scope = gateway != NULL ? RT_SCOPE_UNIVERSE : RT_SCOPE_LINK;
     } else {
-        /* Delete matches any protocol and scope. */
+        /* Delete matches any scope, and with RTPROT_UNSPEC any protocol. */
+        rt.rtm_protocol = (uint8_t)protocol;
         rt.rtm_scope = RT_SCOPE_NOWHERE;
     }
-    nlreq_init(&req, add ? RTM_NEWROUTE : RTM_DELROUTE,
-               (uint16_t)(NLM_F_ACK | (add ? NLM_F_CREATE | NLM_F_EXCL : 0)));
+    nlreq_init(&req, type, (uint16_t)(NLM_F_ACK | flags));
     nlreq_put(&req, &rt, sizeof rt);
     if (dst_len > 0)
         nlreq_attr(&req, RTA_DST, dst->bytes, len);
@@ -198,6 +228,59 @@ int net_route_change(int add, const struct slop_addr *dst, int dst_len,
     ret = nl_talk(&nl, &req, NULL, NULL);
     nl_close(&nl);
     return ret;
+}
+
+int net_route_change(int add, const struct slop_addr *dst, int dst_len,
+                     const struct slop_addr *gateway, unsigned int index,
+                     unsigned int metric, int protocol)
+{
+    return change(add ? RTM_NEWROUTE : RTM_DELROUTE, add ? NLM_F_CREATE | NLM_F_EXCL : 0, dst,
+                  dst_len, gateway, index, metric, protocol, 0);
+}
+
+/* Keep the first IPv4 default route without a metric: the one that a new one meets. */
+static int find_default(const struct nlmsg *msg, void *ctx)
+{
+    struct route *found = ctx;
+    struct route r;
+    int ret = read_route(msg, &r);
+
+    if (ret <= 0)
+        return ret;
+    if (found->family == 0 && r.family == AF_INET && r.dst_len == 0 && r.metric == 0)
+        *found = r;
+    return 0;
+}
+
+int net_dhcp_route_set(const struct slop_addr *gateway, unsigned int index)
+{
+    struct slop_addr any = { AF_INET, { 0 } };
+    struct route now;
+    struct nl nl;
+    int ret;
+
+    /* The server says that this router is there. It may be outside the subnet, and with the
+     * mask /32 it always is; the kernel refuses such a router without this flag. */
+    ret = change(RTM_NEWROUTE, NLM_F_CREATE | NLM_F_EXCL, &any, 0, gateway, index, 0,
+                 RTPROT_DHCP, RTNH_F_ONLINK);
+    if (ret != -EEXIST)
+        return ret;
+    memset(&now, 0, sizeof now);
+    ret = nl_open(&nl);
+    if (ret < 0)
+        return ret;
+    ret = dump_routes(&nl, find_default, &now);
+    nl_close(&nl);
+    if (ret < 0)
+        return ret;
+    /* A route of somebody else stays theirs, even through the same router. */
+    if (now.oif != index || now.protocol != RTPROT_DHCP)
+        return -EEXIST;
+    if (now.have_gateway && memcmp(now.gateway.bytes, gateway->bytes, 4) == 0)
+        return 0;
+    /* The kernel changes the route in one step: there is a default route all the time. */
+    return change(RTM_NEWROUTE, NLM_F_REPLACE, &any, 0, gateway, index, 0, RTPROT_DHCP,
+                  RTNH_F_ONLINK);
 }
 
 /* Zero the host bits so "10.0.2.15/24" names the network 10.0.2.0/24. */
@@ -284,7 +367,7 @@ int cmd_route(int argc, char **argv)
             return NET_FAIL;
     }
     ret = net_route_change(add, &dst, prefix, have_gateway ? &gateway : NULL, index,
-                           (unsigned int)metric, RTPROT_STATIC);
+                           (unsigned int)metric, add ? RTPROT_STATIC : RTPROT_UNSPEC);
     if (ret < 0) {
         net_error("route %s %s: %s", add ? "add" : "del", argv[2], strerror(-ret));
         return NET_FAIL;

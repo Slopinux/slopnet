@@ -172,6 +172,45 @@ int net_link_mac(unsigned int index, uint8_t *mac, size_t size)
     return want.len == 0 ? -ENODEV : (int)want.len;
 }
 
+int net_link_event(const struct nlmsg *msg, void *ctx)
+{
+    struct link_watch *watch = ctx;
+    struct slop_cursor body = msg->body;
+    struct ifinfomsg info;
+
+    if (msg->type != RTM_NEWLINK)
+        return 0;
+    slop_cur_bytes(&body, &info, sizeof info);
+    if (body.failed)
+        return -EBADMSG;
+    /* Another family tells about something else, such as the port of a bridge. */
+    if (info.ifi_family != AF_UNSPEC || info.ifi_index != (int32_t)watch->index)
+        return 0;
+    watch->up = (info.ifi_flags & IFF_UP) && (info.ifi_flags & IFF_LOWER_UP);
+    if (!watch->up)
+        watch->was_down = 1;
+    return 0;
+}
+
+int net_link_ready(unsigned int index)
+{
+    struct link_watch now = { index, 0, 0 };
+    struct nl nl;
+    struct nlreq req;
+    struct ifinfomsg info;
+    int ret = nl_open(&nl);
+
+    if (ret < 0)
+        return ret;
+    memset(&info, 0, sizeof info);
+    info.ifi_family = AF_UNSPEC;
+    nlreq_init(&req, RTM_GETLINK, NLM_F_DUMP);
+    nlreq_put(&req, &info, sizeof info);
+    ret = nl_talk(&nl, &req, net_link_event, &now);
+    nl_close(&nl);
+    return ret < 0 ? ret : now.up;
+}
+
 int net_link_set_up(unsigned int index, int up)
 {
     struct nl nl;

@@ -12,7 +12,7 @@ STATUS.md for a result from before 2026-12-22 mean [STATUS-ARCHIVE.md](https://g
   covers the shared parser's limits and diagnostics. The `resolv.conf` writer runs on
   a scratch file through `slopnet-parser-test write-resolv`: mode 0644 under umask
   000, 022, 077 and 777, a name without a directory, a stale or symlinked temporary
-  file, error clean-up, a writer killed at its first write by a file-size limit of 0,
+  file, the same text again (nothing is written), error clean-up, a writer killed at its first write by a file-size limit of 0,
   whose temporary file must already have mode 0644 (D-084), and a directory sync that
   fails after the rename (a mode 0300 directory; SKIP if the suite can read it): the
   error is reported and the new file is in place (D-086). The configured nameservers
@@ -22,12 +22,15 @@ STATUS.md for a result from before 2026-12-22 mean [STATUS-ARCHIVE.md](https://g
 - `make slopnet-unit` (part of `make check`) — `slopnet-parser-test unit`, built with
   UBSan traps: hand-made netlink and DHCP messages, including malformed ones, and the
   DHCP client driven by a simulated clock and server through backoff, offer selection,
-  NAK, renewal, rebinding and expiry; and the directory the `resolv.conf` writer
+  NAK, renewal, rebinding, expiry and a lost link; the
+  events of a link; the packet from 0.0.0.0; and the directory the `resolv.conf` writer
   syncs, derived from its path (no slash, `/`, too long for the buffer; D-086).
 - `make slopnet-fuzz` (part of `make check`) — the same binary feeds 12,000
   seed-generated inputs to each of the netlink and DHCP parsers (the DHCP ones also to
   the client): mutated valid messages, random bytes, odd-aligned buffers and oversize
-  inputs. Any trap or a 600-second timeout fails it.
+  inputs. Then 12,000 runs of the DHCP client against a server that answers at random, with any
+  times and masks, over a link that comes and goes: the lease must stay valid, and the client may not ask again within 5 s of one.
+  Any trap or a 600-second timeout fails it.
 - `make slopnet-initramfs-test` (part of `make check`) — builds network images from a small base
   with `scripts/make-slopnet-initramfs.py` and compares every file in them, with modules and with
   an empty `load-order`, as for drivers in the kernel. An overlay outside the repository or with a
@@ -59,6 +62,17 @@ STATUS.md for a result from before 2026-12-22 mean [STATUS-ARCHIVE.md](https://g
   the guest stops the `dhcp` unit with `slopctl stop dhcp` and checks that the lease
   address and default route are gone and that `/etc/resolv.conf` lists `10.0.2.4`
   instead of the lease's `10.0.2.3` (issue #138, D-187).
+- `make run-test-slopnet-lease` — the same image with `method = dhcp`, but the other end of the
+  virtio card is the test program itself (`scripts/tests/slopnet-lease-test.py`): a DHCP server
+  and routers on raw Ethernet frames, through a pair of Unix sockets of QEMU's `dgram` network
+  (QEMU 7.2 or newer). It decides what each answer says and sees every request. The guest runs the
+  commands that come over the serial console (`tests/slopnet/guest-lease`). Renewals with
+  another router, mask or name server, without a router, with one outside the subnet, and with a router that the kernel refuses; a
+  default route of somebody else; and the end of a lease. Each time the addresses, default routes,
+  `/etc/resolv.conf` and the log are compared. Renewals without a change, also of a lease of 1 s:
+  no message, no write, and at least 5 s between two requests. The test also pulls the cable out through QEMU's monitor:
+  a boot without a cable, the same network again, another one whose server refuses the old address
+  or does not answer, no server, a cable that comes and goes, and `slopnet link set` down and up.
 - `tests/slopnet/boot.sl`, in a booted Slopinux in QEMU without a driver for a network card
   (D-240) — what root can do to `lo`: up and down, addresses and routes added, listed, refused
   twice and deleted, `ping`, `slopnet up` from files in `/etc/slop/slopnet`, `/etc/resolv.conf`
@@ -73,7 +87,7 @@ STATUS.md for a result from before 2026-12-22 mean [STATUS-ARCHIVE.md](https://g
 `make check` runs `slopnet-test`, `slopnet-unit`, `slopnet-fuzz`, `slopnet-initramfs-test`, GCC's
 analyzer for every C source, a second build of `slopnet` and `slopnet-parser-test`, and the check that
 `slopnet-parser-test` has UBSan traps and links the UBSan library. `make run-tests` boots
-`run-test-slopnet`, `run-test-slopnet-dhcp` and `boot.sl`.
+`run-test-slopnet`, `run-test-slopnet-dhcp`, `run-test-slopnet-lease` and `boot.sl`.
 
 ## Suites that stay in Slopinux/slopinux
 

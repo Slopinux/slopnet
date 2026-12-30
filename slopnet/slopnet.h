@@ -41,21 +41,31 @@ socklen_t net_sockaddr(const struct slop_addr *addr, unsigned int port,
 unsigned int net_ifindex(const char *name);
 /* Copy a kernel-supplied name, replacing anything but printable ASCII with '?'. */
 void net_clean_name(const uint8_t *in, size_t len, char *out, size_t size);
+/* The Internet checksum (RFC 1071), to be stored with its high byte first. */
+uint16_t net_checksum(const uint8_t *data, size_t len);
 
 /* Operations shared by the commands, the boot configuration and DHCP. Each returns
  * 0 or a negative errno and prints nothing. */
 int net_link_set_up(unsigned int index, int up);
 /* The link-layer address of an interface: its length, or a negative errno. */
 int net_link_mac(unsigned int index, uint8_t *mac, size_t size);
+/* 1 if an interface is up and has a carrier, 0 if not, or a negative errno. */
+int net_link_ready(unsigned int index);
 int net_addr_change(int add, const struct slop_addr *addr, int prefix, unsigned int index);
+/* A route is removed only if it has this protocol, or with RTPROT_UNSPEC any. */
 int net_route_change(int add, const struct slop_addr *dst, int dst_len,
                      const struct slop_addr *gateway, unsigned int index,
                      unsigned int metric, int protocol);
+/* Make `gateway` the IPv4 default route of `slopnet dhcp` (proto dhcp). It replaces an
+ * older one of the same interface, and may be outside the subnet. -EEXIST if somebody
+ * else has set one, also through the same router. */
+int net_dhcp_route_set(const struct slop_addr *gateway, unsigned int index);
 
 #define NET_RESOLV_CONF "/etc/resolv.conf"
 /* Replace the resolv.conf file `path` with these nameservers: PATH.slopnet is
  * created with mode 0644 whatever the umask, written, synced and renamed over it, so
- * a reader never sees a half-written file, and then the directory is synced. 0 or a
+ * a reader never sees a half-written file, and then the directory is synced. If the
+ * file is exactly that already, nothing is written. 0 or a
  * negative errno (resolvfile.c). An error from the directory sync comes after the
  * rename: the new file is then in place but might not survive a crash. */
 int net_write_resolv_file(const char *path, const struct slop_addr *ns, int count);
