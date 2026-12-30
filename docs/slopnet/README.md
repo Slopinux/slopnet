@@ -114,12 +114,14 @@ links=UP/ALL addresses=N default=FAMILIES nameservers=N result=ok|problem [missi
 - `missing=` names each count that is zero: `link`, `address`, `default-route` or
   `nameserver`.
 
-The command exits 0 for `ok` and 1 for `problem`.
+The command exits 0 for `ok` and 1 for `problem`. It looks only at what is set and sends
+nothing, so `ok` does not say that anything can be reached: `slopnet ping` does.
 
 ### `slopnet dhcp [IFACE]`
 
 This command keeps an IPv4 lease on IFACE. IFACE defaults to the one interface whose
-file says `method = dhcp`. It runs until it is stopped: the image runs it as a
+file says `method = dhcp`. It runs until it is stopped, and asks the server
+again when the cable is plugged in ([the link](#behaviour)). The image runs it as a
 `simple` service with `restart = always`. It prints one line per change:
 
 ```
@@ -234,13 +236,27 @@ There are no search domains, no cache, no EDNS and no DNSSEC. Environment variab
 are not read.
 
 **DHCP client** (RFC 2131/2132). It moves through these states: INIT → SELECTING →
-REQUESTING → BOUND → RENEWING (at T1) → REBINDING (at T2) → INIT when the lease ends.
+REQUESTING → BOUND → RENEWING (at T1) → REBINDING (at T2) → INIT when the lease ends. When
+the link comes back with a lease: INIT-REBOOT → REBOOTING → BOUND or INIT.
 
 - **Timers.** Retransmissions wait 4 s, doubling up to 64 s, with no random jitter.
   REQUEST gives up after 4 tries.
 - **Renewing.** While renewing or rebinding, a request is repeated after half the time
   left, but at least 60 s.
-- **NAK.** A NAK restarts the client after 4 s. The address is removed first if one
+- **The link.** Without a carrier (no cable, or the interface is set down) nothing is sent. The
+  address stays until the lease ends. When the link comes back, the client sets the address and
+  the default route again and asks at once whether the lease still holds. The answer decides:
+  - An ACK confirms the lease. Nothing changes, and nothing is printed.
+  - A NAK, the usual answer of another network, ends the lease. The address goes, and the client
+    asks for a new one at once.
+  - Without an answer for 4 s the client asks for a new address, but **keeps the old one until it
+    gets another lease or the old lease ends**. The DHCP server may just be away for a while. So in
+    another network without any DHCP server the old address stays, and nothing can be reached
+    (slopnet-003).
+
+  Without a lease the first request goes out as soon as there is a link. A link that comes and goes
+  causes one request in 4 s at most.
+- **NAK.** A NAK while renewing or requesting restarts the client after 4 s. The address is removed first if one
   was applied.
 - **Stopping.** SIGTERM and SIGINT are blocked and read through a `signalfd` in the
   poll loop (sloplibc has no asynchronous handlers). Any exit after a lease removes
@@ -254,7 +270,7 @@ REQUESTING → BOUND → RENEWING (at T1) → REBINDING (at T2) → INIT when th
   no lease time, a zero-length prefix, or an address that is not usable unicast.
 - **No subnet mask.** The address class decides the prefix.
 
-Not supported: option overload, relays, INIT-REBOOT, DHCPINFORM, DECLINE (no
+Not supported: option overload, relays, DHCPINFORM, DECLINE (no
 address-conflict probe), more than one router, DHCPv6 and IPv6 autoconfiguration
 beyond the kernel's own.
 

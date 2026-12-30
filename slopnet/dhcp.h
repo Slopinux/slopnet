@@ -9,7 +9,7 @@
  * remove, so the lease logic is tested with a simulated clock and server (dhcp-test).
  * dhcp_io.c (`slopnet dhcp`) is the only part that touches sockets and netlink.
  *
- * Not supported: option overload (52), relay agents, INIT-REBOOT, DHCPINFORM,
+ * Not supported: option overload (52), relay agents, DHCPINFORM,
  * DHCPDECLINE (no address conflict detection), more than one router.
  */
 
@@ -65,6 +65,13 @@ size_t dhcp_build(uint8_t *buf, size_t size, uint8_t type, uint32_t xid,
                   const uint8_t mac[6], uint16_t secs, const uint8_t *ciaddr,
                   const uint8_t *requested, const uint8_t *server);
 
+#define DHCP_PACKET_HEAD 28 /* the IPv4 and UDP headers */
+/*
+ * The whole IPv4 packet of a client message, from 0.0.0.0 to 255.255.255.255. Returns its
+ * length, or 0 if it does not fit.
+ */
+size_t dhcp_packet(uint8_t *out, size_t size, const uint8_t *msg, size_t len);
+
 enum dhcp_parse_result dhcp_parse(const uint8_t *buf, size_t len, uint32_t xid,
                                   const uint8_t mac[6], struct dhcp_msg *msg);
 
@@ -77,6 +84,8 @@ enum dhcp_state {
     DHCP_BOUND,
     DHCP_RENEWING,
     DHCP_REBINDING,
+    DHCP_INIT_REBOOT,          /* the link is back: ask whether the lease still holds */
+    DHCP_REBOOTING,
 };
 
 struct dhcp_lease {
@@ -99,10 +108,12 @@ struct dhcp_client {
     long long start_ms;        /* when the current exchange began (for `secs`) */
     long long bound_ms;        /* when the lease was acknowledged */
     long long wake_ms;         /* next timer: retransmit or a lease deadline */
+    int link;                  /* the interface has a carrier; nothing is sent without */
+    long long sent_ms;         /* when the last message was sent */
     int tries;                 /* transmissions in this state */
-    int have_lease;            /* an address is applied */
+    int have_lease;            /* an address is applied, also while asking for a new one */
     struct dhcp_lease offer;   /* in SELECTING/REQUESTING */
-    struct dhcp_lease lease;   /* in BOUND/RENEWING/REBINDING */
+    struct dhcp_lease lease;   /* if have_lease */
 };
 
 /* What the caller must do after a step, in this order: remove, apply, send. */
@@ -112,6 +123,7 @@ struct dhcp_action {
     int apply;             /* apply c->lease (new or renewed) */
     int send;              /* send buf[0..len) */
     int broadcast;         /* to 255.255.255.255, else unicast to c->lease.server */
+    int unconfigured;      /* from 0.0.0.0, even if the interface has an address */
     uint8_t buf[DHCP_MAX_LEN];
     size_t len;
 };
@@ -123,7 +135,9 @@ void dhcp_tick(struct dhcp_client *c, long long now, struct dhcp_action *a);
 /* Call for every datagram received on the client port. */
 void dhcp_receive(struct dhcp_client *c, long long now, const uint8_t *buf, size_t len,
                   struct dhcp_action *a);
-/* A new transaction ID is needed for every new DISCOVER; the caller supplies them. */
+/* Call when the link is lost (up 0) or comes back (up 1). */
+void dhcp_link(struct dhcp_client *c, long long now, int up, struct dhcp_action *a);
+/* A new transaction ID is needed in INIT and INIT_REBOOT; the caller supplies them. */
 void dhcp_set_xid(struct dhcp_client *c, uint32_t xid);
 
 const char *dhcp_state_name(enum dhcp_state s);

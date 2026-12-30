@@ -13,6 +13,7 @@ Exit status: 0 if every check passed and the machine switched itself off.
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import socket
@@ -88,13 +89,16 @@ class Network:
 
     def __init__(self, directory: Path) -> None:
         self.guest = str(directory / "guest")
+        self.monitor = str(directory / "monitor")
+        self.machine: socket.socket | None = None
         here = str(directory / "network")
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
         self.sock.bind(here)
         self.sock.settimeout(0.2)
         self.options = (f"-netdev dgram,id=net,local.type=unix,local.path={self.guest},"
                         f"remote.type=unix,remote.path={here} "
-                        f"-device virtio-net-pci,netdev=net,id=card,mac={MAC.hex(':')}")
+                        f"-device virtio-net-pci,netdev=net,id=card,mac={MAC.hex(':')} "
+                        f"-qmp unix:{self.monitor},server=on,wait=off")
         self.server = "192.168.7.1"
         self.address = "192.168.7.50"
         self.mask = "255.255.255.0"
@@ -102,12 +106,36 @@ class Network:
         self.dns: str | None = "192.168.7.1"
         # The renewal after 5 s is what most checks wait for.
         self.times = (20, 5, 15)
-        self.answers = {DISCOVER: OFFER, REQUEST: ACK}
+        self.answering = True
+        # Whether it refuses an address that is not from here, or says nothing (RFC 2131 4.3.2).
+        self.refusing = True
         self.requests: list[Request] = []
         self.pings: list[tuple[str, str]] = []
         self.running = True
         self.thread = threading.Thread(target=self.serve, daemon=True)
         self.thread.start()
+
+    def plug(self, connected: bool) -> None:
+        """Plug the cable into the card, or pull it out."""
+        if self.machine is None:
+            self.machine = socket.socket(socket.AF_UNIX)
+            for _ in range(100):
+                try:
+                    self.machine.connect(self.monitor)
+                    break
+                except OSError:
+                    time.sleep(0.1)
+            self.command("qmp_capabilities")
+        self.command("set_link", name="card", up=connected)
+
+    def command(self, name: str, /, **arguments: object) -> None:
+        self.machine.sendall(json.dumps({"execute": name, "arguments": arguments}).encode())
+        answer = b""
+        while b'"return"' not in answer:
+            more = self.machine.recv(65536)
+            if not more or b'"error"' in more:
+                raise RuntimeError(f"QEMU refuses {name}: {more!r}")
+            answer += more
 
     def mac_of(self, address: str) -> bytes:
         return b"\2\0" + ip(address)
@@ -151,9 +179,20 @@ class Network:
         elif data[9] == 17 and body[2:4] == struct.pack("!H", 67):
             request = Request(source, target, body[8:])
             self.requests.append(request)
-            kind = self.answers.get(request.type)
-            if kind is not None:
+            kind = self.answer_to(request)
+            if self.answering and kind is not None:
                 self.reply(request, kind)
+
+    def answer_to(self, request: Request) -> int | None:
+        # A router that checks where a packet can come from drops one from another network.
+        if request.source not in ("0.0.0.0", self.address):
+            return None
+        if request.type == DISCOVER:
+            return OFFER
+        if 54 in request.options:
+            return ACK if request.options[54] == ip(self.server) else None
+        wanted = text(request.options[50]) if 50 in request.options else request.ciaddr
+        return ACK if wanted == self.address else NAK if self.refusing else None
 
     def reply(self, request: Request, kind: int) -> None:
         options = [(53, bytes([kind])), (54, ip(self.server))]
@@ -177,6 +216,8 @@ class Network:
         self.running = False
         self.thread.join()
         self.sock.close()
+        if self.machine is not None:
+            self.machine.close()
 
 
 class Guest:
@@ -260,6 +301,116 @@ def renewed(guest: Guest, network: Network, limit: float = 12) -> bool:
     return True
 
 
+def move(network: Network, net: str) -> None:
+    """Make it another network, 192.168.8 for example, with its own server and router."""
+    network.server = network.router = network.dns = f"{net}.1"
+    network.address = f"{net}.50"
+
+
+def replug(guest: Guest, network: Network, net: str | None = None, out: float = 1.5) -> int:
+    """Pull the cable out, plug it in again, maybe elsewhere. The number of requests so far."""
+    network.plug(False)
+    time.sleep(out)
+    if net is not None:
+        move(network, net)
+    before = len(network.requests)
+    network.plug(True)
+    return before
+
+
+def test_boot_without_cable(guest: Guest, network: Network) -> None:
+    # Without a look at the link, requests would go nowhere after 0, 4 and 12 s.
+    time.sleep(6)
+    check("without a cable nothing is sent", network.requests == [], network.requests)
+    plugged = time.monotonic()
+    network.plug(True)
+    guest.wait(lambda: network.requests, 10)
+    check("with the cable the first request comes at once",
+          network.requests and network.requests[0].when - plugged < 2 and
+          network.requests[0].type == DISCOVER, network.requests)
+
+
+def test_link(guest: Guest, network: Network) -> None:
+    """The cable goes into another network, or into the same one again."""
+    network.times = (86400, 0, 0)
+    move(network, "192.168.7")
+    network.mask = "255.255.255.0"
+    # The lease before is one of 10 s, so a renewal takes 5 s at most.
+    renewed(guest, network)
+    time.sleep(4)
+    state, said = guest.state(), len(guest.said())
+    check("before: a lease of a day",
+          state == (["192.168.7.50/24"], ["192.168.7.1"], ["192.168.7.1"]), state)
+
+    before = replug(guest, network)
+    time.sleep(7)
+    asked = network.requests[before:]
+    check("in the same network it asks once whether the lease still holds",
+          len(asked) == 1 and asked[0].type == REQUEST and 54 not in asked[0].options and
+          asked[0].options.get(50) == ip("192.168.7.50") and asked[0].ciaddr == "0.0.0.0" and
+          (asked[0].source, asked[0].target) == ("0.0.0.0", "255.255.255.255"), asked)
+    check("and nothing changes", guest.state() == state and len(guest.said()) == said,
+          (guest.state(), guest.said()))
+
+    # Another network whose server refuses the old address.
+    plugged = replug(guest, network, "192.168.8")
+    new = (["192.168.8.50/24"], ["192.168.8.1"], ["192.168.8.1"])
+    check("in another network it has a new address within 3 s", guest.wait(
+        lambda: guest.said()[-1] == "bound 192.168.8.50/24 via 192.168.8.1 lease 86400", 3),
+        (guest.said(), network.requests[plugged:]))
+    check("and nothing of the old lease", guest.state() == new, guest.state())
+    check("the log says that the old lease ended",
+          guest.said()[-2] == "lease of 192.168.7.50 ended; address removed", guest.said())
+
+    # A server that says nothing about an address that it does not know.
+    time.sleep(4)
+    network.refusing = False
+    before = replug(guest, network, "10.9.0")
+    check("without an answer it starts anew after 4 s", guest.wait(
+        lambda: guest.said()[-1] == "bound 10.9.0.50/24 via 10.9.0.1 lease 86400", 8),
+        (guest.said(), network.requests[before:]))
+    new = (["10.9.0.50/24"], ["10.9.0.1"], ["10.9.0.1"])
+    check("and nothing of the lease before stays", guest.state() == new, guest.state())
+    network.refusing = True
+
+    # The DHCP server is away, but the rest of the network may work.
+    time.sleep(4)
+    network.answering = False
+    before = replug(guest, network)
+    time.sleep(10)
+    check("without a server the address stays", guest.state() == new, guest.state())
+    asked = network.requests[before:]
+    check("while it looks for a server", [r.type for r in asked[:2]] == [REQUEST, DISCOVER] and
+          all(r.source == "0.0.0.0" for r in asked), asked)
+
+    # A bad contact.
+    time.sleep(4)
+    before = len(network.requests)
+    began = time.monotonic()
+    for _ in range(12):
+        replug(guest, network, out=0.4)
+        time.sleep(0.4)
+    count, took = len(network.requests) - before, time.monotonic() - began
+    check("a cable that comes and goes causes one request in 4 s at most",
+          count <= took / 4 + 1, f"{count} in {took:.0f} s")
+
+    # The same without a cable: `slopnet link set`. The kernel drops the route.
+    guest.run("slopnet link set eth0 down; slopnet link set eth0 up")
+    time.sleep(2)
+    check("after link down and up the route is there, even without a server",
+          guest.state() == new, guest.state())
+    network.answering = True
+    guest.run("slopnet link set eth0 down")
+    before = len(network.requests)
+    time.sleep(5)
+    check("nothing is sent while the interface is down", len(network.requests) == before)
+    guest.run("slopnet link set eth0 up")
+    time.sleep(2)
+    check("after a longer time too", guest.state() == new, guest.state())
+    guest.wait(lambda: len(network.requests) > before, 5)
+    check("the lease is confirmed", network.requests[-1].type == REQUEST, network.requests[-1])
+
+
 def test_renewal(guest: Guest, network: Network) -> None:
     """A renewed lease with another router, mask or name server."""
     guest.wait(lambda: "bound 192.168.7.50/24 via 192.168.7.1 lease 20" in guest.said(), 30)
@@ -323,7 +474,7 @@ def test_renewal(guest: Guest, network: Network) -> None:
 
     # The end of a lease whose mask has changed, without any answer.
     renewed(guest, network)
-    network.answers = {}
+    network.answering = False
     check("the log says when the lease has ended",
           guest.wait(lambda: guest.said()[-1] == "lease of 192.168.7.50 ended; address removed",
                      30), guest.said())
@@ -334,7 +485,7 @@ def test_renewal(guest: Guest, network: Network) -> None:
 
 def test_quiet(guest: Guest, network: Network) -> None:
     """Renewals that change nothing, and leases of a second."""
-    network.answers = {DISCOVER: OFFER, REQUEST: ACK}
+    network.answering = True
     network.times, network.mask = (20, 5, 15), "255.255.255.0"
     bound = "bound 192.168.7.50/24 via 192.168.7.1 lease 20"
     # The wait between two discovers may have grown to 64 s.
@@ -367,11 +518,14 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="slopnet-") as directory:
         network = Network(Path(directory))
         guest = Guest(network)
+        network.plug(False)
         try:
             if not guest.wait(lambda: "ready" in guest.lines("selftest"), 120):
                 raise RuntimeError("the guest is not ready")
+            test_boot_without_cable(guest, network)
             test_renewal(guest, network)
             test_quiet(guest, network)
+            test_link(guest, network)
             guest.runner.stdin.write(b"slopctl poweroff\n")
             guest.runner.stdin.flush()
         except (RuntimeError, OSError) as error:

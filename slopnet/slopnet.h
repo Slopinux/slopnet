@@ -41,12 +41,16 @@ socklen_t net_sockaddr(const struct slop_addr *addr, unsigned int port,
 unsigned int net_ifindex(const char *name);
 /* Copy a kernel-supplied name, replacing anything but printable ASCII with '?'. */
 void net_clean_name(const uint8_t *in, size_t len, char *out, size_t size);
+/* The Internet checksum (RFC 1071), to be stored with its high byte first. */
+uint16_t net_checksum(const uint8_t *data, size_t len);
 
 /* Operations shared by the commands, the boot configuration and DHCP. Each returns
  * 0 or a negative errno and prints nothing. */
 int net_link_set_up(unsigned int index, int up);
 /* The link-layer address of an interface: its length, or a negative errno. */
 int net_link_mac(unsigned int index, uint8_t *mac, size_t size);
+/* 1 if an interface is up and has a carrier, 0 if not, or a negative errno. */
+int net_link_ready(unsigned int index);
 int net_addr_change(int add, const struct slop_addr *addr, int prefix, unsigned int index);
 int net_route_change(int add, const struct slop_addr *dst, int dst_len,
                      const struct slop_addr *gateway, unsigned int index,

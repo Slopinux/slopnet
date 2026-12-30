@@ -374,3 +374,28 @@ decision file; the rules and the index of all decisions are in
   could still keep the disk busy.
 - **Limits:** the address may be used up to 9 s longer than the server allowed. The client asks
   again after 5 s, so the server can refuse it then.
+
+## slopnet-003 — What happens to a lease when the link comes back
+
+- **Date:** 2026-12-30 · **Status:** proposed for review (issues #3 and #7). It changes two
+  points of D-073: INIT-REBOOT is used, and there is a packet socket for one case.
+- **Problem:** the client did not watch the link. In another network it kept an address that was
+  of no use there, until half the lease was over.
+- **Choice:**
+  1. The client listens to the kernel's link messages (rtnetlink, `RTMGRP_LINK`). With a lease
+     it sends the REQUEST of RFC 2131's INIT-REBOOT when the link is back.
+  2. A NAK ends the lease at once. Without an answer for 4 s the client starts with a DISCOVER, but the
+     old address stays until another lease replaces it or its time is over. RFC 2131 §3.2 allows that.
+  3. While an old address is set, a DISCOVER or such a REQUEST goes out through a packet socket with
+     the source 0.0.0.0. The kernel would use the old address, and a router that checks where a
+     packet can come from drops that in another network.
+  4. A returning link causes a message no sooner than 4 s after the last one, as for an
+     unanswered request.
+- **Alternatives:** to remove the address without an answer would cut off a computer whose DHCP
+  server is away while the rest of its network works, for example after a switch restarts. To remove it
+  as soon as the link is lost would break connections each time a cable has a bad contact.
+- **Limits:** in another network without a DHCP server the old address stays until the lease
+  ends, and `slopnet check` says `ok`. The old address may belong to another computer there; there is
+  no ARP probe. If the kernel reports a link that was lost for less than about a second only as
+  being there, the client does not notice it. A server whose own address is the old address of the
+  client is not heard until the lease ends.

@@ -22,13 +22,14 @@ STATUS.md for a result from before 2026-12-22 mean [STATUS-ARCHIVE.md](https://g
 - `make slopnet-unit` (part of `make check`) — `slopnet-parser-test unit`, built with
   UBSan traps: hand-made netlink and DHCP messages, including malformed ones, and the
   DHCP client driven by a simulated clock and server through backoff, offer selection,
-  NAK, renewal, rebinding and expiry; and the directory the `resolv.conf` writer
+  NAK, renewal, rebinding, expiry and a lost link; the
+  events of a link; the packet from 0.0.0.0; and the directory the `resolv.conf` writer
   syncs, derived from its path (no slash, `/`, too long for the buffer; D-086).
 - `make slopnet-fuzz` (part of `make check`) — the same binary feeds 12,000
   seed-generated inputs to each of the netlink and DHCP parsers (the DHCP ones also to
   the client): mutated valid messages, random bytes, odd-aligned buffers and oversize
   inputs. Then 12,000 runs of the DHCP client against a server that answers at random, with any
-  times and masks: the lease must stay valid, and the client may not ask again within 5 s of one.
+  times and masks, over a link that comes and goes: the lease must stay valid, and the client may not ask again within 5 s of one.
   Any trap or a 600-second timeout fails it.
 - `make slopnet-initramfs-test` (part of `make check`) — builds network images from a small base
   with `scripts/make-slopnet-initramfs.py` and compares every file in them, with modules and with
@@ -69,7 +70,9 @@ STATUS.md for a result from before 2026-12-22 mean [STATUS-ARCHIVE.md](https://g
   another router, mask or name server, without a router, and with a router that the kernel refuses; a
   default route of somebody else; and the end of a lease. Each time the addresses, default routes,
   `/etc/resolv.conf` and the log are compared. Renewals without a change, also of a lease of 1 s:
-  no message, no write, and at least 5 s between two requests.
+  no message, no write, and at least 5 s between two requests. The test also pulls the cable out through QEMU's monitor:
+  a boot without a cable, the same network again, another one whose server refuses the old address
+  or does not answer, no server, a cable that comes and goes, and `slopnet link set` down and up.
 - `tests/slopnet/boot.sl`, in a booted Slopinux in QEMU without a driver for a network card
   (D-240) — what root can do to `lo`: up and down, addresses and routes added, listed, refused
   twice and deleted, `ping`, `slopnet up` from files in `/etc/slop/slopnet`, `/etc/resolv.conf`

@@ -4,6 +4,7 @@
 
 #include <slopcursor.h>
 #include "dhcp.h"
+#include "slopnet.h"
 
 #define BOOTREQUEST 1
 #define BOOTREPLY   2
@@ -73,6 +74,40 @@ size_t dhcp_build(uint8_t *buf, size_t size, uint8_t type, uint32_t xid,
     pos = put_opt(buf, pos, OPT_MAX_SIZE, max_size, 2);
     buf[pos++] = OPT_END;
     return pos < BOOTP_MIN_LEN ? BOOTP_MIN_LEN : pos;
+}
+
+static void put_be16(uint8_t *at, size_t value)
+{
+    at[0] = (uint8_t)(value >> 8);
+    at[1] = (uint8_t)value;
+}
+
+size_t dhcp_packet(uint8_t *out, size_t size, const uint8_t *msg, size_t len)
+{
+    uint8_t *udp = out + 20;
+    size_t udp_len = 8 + len;
+    uint16_t sum;
+
+    if (size < DHCP_PACKET_HEAD || len > size - DHCP_PACKET_HEAD || len > DHCP_MAX_LEN)
+        return 0;
+    memset(out, 0, DHCP_PACKET_HEAD);
+    memcpy(udp + 8, msg, len);
+    memset(out + 16, 0xff, 4);           /* the destination; the source stays 0.0.0.0 */
+    /* The UDP checksum also covers the addresses, the protocol and the length (RFC 768).
+     * They are put where the end of the IPv4 header goes afterwards. */
+    out[9] = IPPROTO_UDP;
+    put_be16(out + 10, udp_len);
+    put_be16(udp, DHCP_CLIENT_PORT);
+    put_be16(udp + 2, DHCP_SERVER_PORT);
+    put_be16(udp + 4, udp_len);
+    sum = net_checksum(out + 8, 12 + udp_len);
+    put_be16(udp + 6, sum != 0 ? sum : 0xffff);
+    out[0] = 0x45;                       /* version 4, a header of 5 words */
+    put_be16(out + 2, 20 + udp_len);
+    out[8] = 64;                         /* time to live */
+    put_be16(out + 10, 0);
+    put_be16(out + 10, net_checksum(out, 20));
+    return 20 + udp_len;
 }
 
 /* Netmask to prefix length; -1 if the mask is not contiguous. */

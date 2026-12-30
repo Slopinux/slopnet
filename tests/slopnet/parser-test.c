@@ -23,6 +23,7 @@
  */
 
 #include <errno.h>
+#include <net/if.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/socket.h>
@@ -199,6 +200,45 @@ static void test_netlink(void)
     expect(nl_parse(m.b, m.len, 9, 1234, NULL, NULL) == -EBADMSG,
            "a reserved control type is malformed");
     expect(nl_parse(m.b, 0, 9, 1234, NULL, NULL) == 0, "an empty datagram asks for more");
+}
+
+/* What the kernel tells about a link. */
+static void link_event(struct msg *m, uint8_t family, int index, uint32_t flags)
+{
+    struct ifinfomsg info;
+
+    memset(&info, 0, sizeof info);
+    info.ifi_family = family;
+    info.ifi_index = index;
+    info.ifi_flags = flags;
+    /* The answer to somebody else's request has their numbers. */
+    nl_put_hdr(m, sizeof(struct nlmsghdr) + sizeof info, RTM_NEWLINK, 0, 77, 4321);
+    put(m, &info, sizeof info);
+}
+
+static void test_link_events(void)
+{
+    const uint32_t up = IFF_UP | IFF_LOWER_UP;
+    static struct msg m;
+    struct link_watch w = { 2, 0, 1 };
+
+    m.len = 0;
+    link_event(&m, AF_UNSPEC, 2, IFF_UP);
+    link_event(&m, AF_UNSPEC, 2, up);
+    expect(nl_parse_events(m.b, m.len, net_link_event, &w) == 0 && w.up && w.was_down,
+           "a carrier that went and came back is noticed");
+    m.len = 0;
+    link_event(&m, AF_UNSPEC, 3, 0);
+    link_event(&m, 7, 2, 0); /* AF_BRIDGE */
+    w.was_down = 0;
+    expect(nl_parse_events(m.b, m.len, net_link_event, &w) == 0 && w.up && !w.was_down,
+           "another interface and another family are ignored");
+    m.len = 0;
+    link_event(&m, AF_UNSPEC, 2, IFF_LOWER_UP);
+    expect(nl_parse_events(m.b, m.len, net_link_event, &w) == 0 && !w.up && w.was_down,
+           "an interface that is set down has no link");
+    expect(nl_parse_events(m.b, m.len - 1, net_link_event, &w) == -EBADMSG,
+           "an event that is cut off is malformed");
 }
 
 /* ----------------------------------------------------------------- DHCP */
@@ -603,6 +643,134 @@ static void test_dhcp_client(void)
     }
 }
 
+static void sim_link(struct sim *s, long long now, int up)
+{
+    s->now = now;
+    dhcp_link(&s->c, now, up, &s->a);
+}
+
+/* The link is lost and comes back (RFC 2131 §3.2, slopnet-003). */
+static void test_dhcp_link(void)
+{
+    static struct sim s;
+    struct server_reply offer_b = { DHCPOFFER, ip16, srv_b, 3600, 0, 0, 24 };
+    struct server_reply ack_a = { DHCPACK, ip15, srv_a, 1000, 0, 0, 24 };
+    struct server_reply ack_b = { DHCPACK, ip16, srv_b, 3600, 0, 0, 24 };
+    struct server_reply nak_b = { DHCPNAK, NULL, srv_b, 0, 0, 0, 0 };
+    const uint8_t *v;
+    const long long never = 0x7fffffffffffffffLL;
+
+    /* From the start without a link. */
+    dhcp_start(&s.c, mac, 0x1234, 0);
+    sim_link(&s, 0, 0);
+    expect(s.c.wake_ms == never && !s.a.send, "without a link nothing is to be done");
+    sim_link(&s, 130000, 1);
+    expect(s.c.wake_ms == 130000 && !s.a.apply, "with the link the client starts at once");
+    sim_tick(&s, 130000);
+    expect(sent_type(&s.a) == DHCPDISCOVER && s.a.unconfigured, "with a DISCOVER");
+    sim_link(&s, 130500, 0);
+    sim_link(&s, 131000, 1);
+    expect(s.c.wake_ms == 134000, "but not twice within 4 s");
+
+    /* The lease still holds. */
+    sim_bind(&s, 1000, 0, 0);
+    sim_link(&s, 200000, 0);
+    expect(s.c.have_lease && !s.a.remove && s.c.wake_ms == 1000100,
+           "a lost link leaves the lease, until its end");
+    sim_link(&s, 200000, 0);
+    expect(!s.a.apply && s.c.wake_ms == 1000100, "to lose it twice changes nothing");
+    sim_link(&s, 300000, 1);
+    expect(s.a.apply && !s.a.send && s.c.wake_ms == 300000,
+           "with the link the lease is set again");
+    sim_tick(&s, 300000);
+    expect(sent_type(&s.a) == DHCPREQUEST && s.a.broadcast && s.a.unconfigured &&
+           s.c.state == DHCP_REBOOTING && memcmp(s.a.buf + 12, "\0\0\0\0", 4) == 0 &&
+           (s.a.buf[10] & 0x80) != 0 && find_opt(s.a.buf, s.a.len, 54, &v) < 0 &&
+           find_opt(s.a.buf, s.a.len, 50, &v) == 4 && memcmp(v, ip15, 4) == 0,
+           "and a REQUEST for its address, without a server and ciaddr, is broadcast");
+    sim_reply(&s, &ack_a);
+    expect(s.a.apply && !s.a.remove && s.c.state == DHCP_BOUND &&
+           s.c.wake_ms == 300000 + 500000, "an ACK confirms it, with new times");
+
+    /* A NAK: the address goes and the client asks for another at once. */
+    sim_link(&s, 310000, 0);
+    sim_link(&s, 320000, 1);
+    sim_tick(&s, 320000);
+    sim_reply(&s, &nak_b);
+    expect(s.a.remove && memcmp(s.a.removed.addr, ip15, 4) == 0 && !s.c.have_lease &&
+           s.c.state == DHCP_INIT && s.c.wake_ms == 320000,
+           "a NAK of any server ends the lease");
+    sim_tick(&s, 320000);
+    expect(sent_type(&s.a) == DHCPDISCOVER, "and a DISCOVER follows at once");
+
+    /* No answer: a new start with the old address, until there is another lease. */
+    sim_bind(&s, 1000, 0, 0);
+    sim_link(&s, 10000, 0);
+    sim_link(&s, 20000, 1);
+    sim_tick(&s, 20000);
+    expect(s.c.wake_ms == 24000, "an answer has 4 s");
+    sim_tick(&s, 24000);
+    expect(s.c.state == DHCP_INIT && s.c.have_lease && !s.a.remove && s.c.wake_ms == 24000,
+           "without an answer the client starts over and keeps the address");
+    sim_tick(&s, 24000);
+    expect(sent_type(&s.a) == DHCPDISCOVER && s.a.unconfigured, "with a DISCOVER from 0.0.0.0");
+    sim_reply(&s, &offer_b);
+    sim_reply(&s, &nak_b);
+    expect(s.c.have_lease && !s.a.remove && s.c.wake_ms == 28000,
+           "a NAK for the offer leaves the old address");
+    sim_tick(&s, 28000);
+    sim_reply(&s, &offer_b);
+    sim_reply(&s, &ack_b);
+    expect(s.a.apply && s.a.remove && memcmp(s.a.removed.addr, ip15, 4) == 0 &&
+           memcmp(s.c.lease.addr, ip16, 4) == 0, "a new lease replaces the old one");
+
+    /* The lease ends without a link, or while the client looks for a server. */
+    sim_bind(&s, 1000, 0, 0);
+    sim_link(&s, 10000, 0);
+    sim_tick(&s, 1000100);
+    expect(s.a.remove && !s.a.send && s.c.wake_ms == never,
+           "without a link the lease ends in time");
+    sim_bind(&s, 1000, 0, 0);
+    sim_link(&s, 10000, 0);
+    sim_link(&s, 990000, 1);
+    sim_tick(&s, 990000);
+    sim_tick(&s, 994000);
+    sim_tick(&s, 994000);
+    sim_tick(&s, 998000);
+    expect(sent_type(&s.a) == DHCPDISCOVER && s.c.wake_ms == 1000100,
+           "the end of the lease comes before the next DISCOVER");
+    sim_tick(&s, 1000100);
+    expect(s.a.remove && !s.c.have_lease, "and takes the address away");
+
+    /* While renewing. */
+    sim_bind(&s, 1000, 0, 0);
+    sim_tick(&s, 500100);
+    sim_link(&s, 500200, 0);
+    sim_link(&s, 500300, 1);
+    expect(s.c.state == DHCP_INIT_REBOOT && s.c.wake_ms == 504100,
+           "a link that comes back 0.2 s after a request waits for the rest of 4 s");
+}
+
+/* The packet from 0.0.0.0, against sums made by hand: the fields as 16-bit words. */
+static void test_dhcp_packet(void)
+{
+    static uint8_t p[DHCP_PACKET_HEAD + DHCP_MAX_LEN];
+    uint8_t zero[12] = { 0 };
+
+    expect(dhcp_packet(p, sizeof p, (const uint8_t *)"\x12\x34\x56", 3) == 31 &&
+           memcmp(p, "\x45\0\0\x1f\0\0\0\0\x40\x11", 10) == 0 &&
+           memcmp(p + 12, "\0\0\0\0\xff\xff\xff\xff", 8) == 0 &&
+           memcmp(p + 20, "\0\x44\0\x43\0\x0b", 6) == 0 &&
+           memcmp(p + 28, "\x12\x34\x56", 3) == 0, "the headers of a packet");
+    /* 4500 + 001f + 4011 = 8530, and ffff twice adds nothing; its complement. */
+    expect(p[10] == 0x7a && p[11] == 0xcf, "the checksum of the IPv4 header");
+    /* 0011 + 000b (the pseudo header) + 0044 + 0043 + 000b + 1234 + 5600 = 68e2. */
+    expect(p[26] == 0x97 && p[27] == 0x1d, "the UDP checksum");
+    expect(dhcp_packet(p, sizeof p, zero, 0) == 28, "an empty message");
+    expect(dhcp_packet(p, 30, zero, 3) == 0 && dhcp_packet(p, 27, zero, 0) == 0 &&
+           dhcp_packet(p, sizeof p, p, DHCP_MAX_LEN + 1) == 0, "what does not fit is refused");
+}
+
 /* ----------------------------------------------------------------- fuzz */
 
 static uint64_t rng = 0x9e3779b97f4a7c15ULL;
@@ -705,6 +873,21 @@ static int fuzz_nl_cb(const struct nlmsg *msg, void *ctx)
     return ret < 0 ? -EBADMSG : 0;
 }
 
+/* What must hold after every step of the client, whatever the server says. */
+static const char *client_fault(const struct dhcp_client *c)
+{
+    if (!c->have_lease)
+        return NULL;
+    if (c->lease.prefix < 1 || c->lease.prefix > 32)
+        return "the client keeps a lease with a bad prefix";
+    if (c->lease.t1 < 5 || c->lease.t2 < c->lease.t1 || c->lease.lease < c->lease.t2)
+        return "the client keeps a lease with times out of order or below 5 s";
+    if (c->lease.lease != DHCP_INFINITE &&
+        c->wake_ms > c->bound_ms + (long long)c->lease.lease * 1000LL)
+        return "the client sleeps longer than its lease";
+    return NULL;
+}
+
 static void fuzz(long count)
 {
     static uint8_t space[70001];
@@ -729,6 +912,15 @@ static void fuzz(long count)
         }
         bad_nl += ret < 0;
         checks++;
+        {
+            struct link_watch watch = { 2, 0, 1 };
+
+            ret = nl_parse_events(buf, len, net_link_event, &watch);
+            if ((ret != 0 && ret != -EBADMSG) || (!watch.up && !watch.was_down)) {
+                expect(0, "nl_parse_events returns 0 or -EBADMSG and a sensible link");
+                break;
+            }
+        }
     }
     {
         struct server_reply r = { DHCPACK, ip15, srv_a, 3600, 1000, 2000, 24 };
@@ -746,6 +938,16 @@ static void fuzz(long count)
         }
         bad_dhcp += pr == DHCP_BAD;
         checks++;
+        /* A confirmation after the link came back. */
+        sim_bind(&s, 1000, 0, 0);
+        sim_link(&s, 200, 0);
+        sim_link(&s, 5000, 1);
+        sim_tick(&s, 5000);
+        dhcp_receive(&s.c, s.now, buf, len, &s.a);
+        if (client_fault(&s.c) != NULL) {
+            expect(0, client_fault(&s.c));
+            break;
+        }
         /* Feed the same bytes to the client in each state that reads messages. */
         sim_bind(&s, 1000, 0, 0);
         dhcp_receive(&s.c, s.now, buf, len, &s.a);
@@ -773,21 +975,6 @@ static uint32_t some_seconds(void)
     return i < sizeof values / sizeof values[0] ? values[i] : (uint32_t)next_rand();
 }
 
-/* What must hold after every step of the client, whatever the server says. */
-static const char *client_fault(const struct dhcp_client *c)
-{
-    if (!c->have_lease)
-        return NULL;
-    if (c->lease.prefix < 1 || c->lease.prefix > 32)
-        return "the client keeps a lease with a bad prefix";
-    if (c->lease.t1 < 5 || c->lease.t2 < c->lease.t1 || c->lease.lease < c->lease.t2)
-        return "the client keeps a lease with times out of order or below 5 s";
-    if (c->lease.lease != DHCP_INFINITE &&
-        c->wake_ms > c->bound_ms + (long long)c->lease.lease * 1000LL)
-        return "the client sleeps longer than its lease";
-    return NULL;
-}
-
 /* A server that answers, or not, with any type, address, mask and times. */
 static void fuzz_client(long count)
 {
@@ -795,13 +982,20 @@ static void fuzz_client(long count)
     static struct sim s;
 
     for (long i = 0; i < count; i++) {
-        long long bound = -1; /* when the last lease was acknowledged */
+        long long bound = -1; /* when a lease was acknowledged, if the link stayed since */
+        long long sent = -1;  /* the last message */
+        int back = 0;         /* the link came back, and nothing was sent since */
         const char *fault = NULL;
 
         dhcp_start(&s.c, mac, 0x1234, 0);
         s.now = 0;
         for (int step = 0; step < 60 && fault == NULL; step++) {
-            if (below(2) == 0) {
+            if (below(8) == 0) {
+                s.now += (long long)below(3000);
+                sim_link(&s, s.now, !s.c.link);
+                bound = -1;
+                back = s.c.link;
+            } else if (below(2) == 0) {
                 struct server_reply r = { types[below(sizeof types)],
                                           below(4) ? ip15 : ip16, below(4) ? srv_a : srv_b,
                                           some_seconds(), some_seconds(), some_seconds(),
@@ -811,10 +1005,20 @@ static void fuzz_client(long count)
                 sim_reply(&s, &r);
                 if (s.a.apply)
                     bound = s.now;
+                if (s.a.send)
+                    sent = s.now;
             } else if (s.c.wake_ms != 0x7fffffffffffffffLL) {
                 sim_tick(&s, s.c.wake_ms > s.now ? s.c.wake_ms : s.now);
                 if (s.a.send && bound >= 0 && s.now - bound < 5000)
                     fault = "the client asks again within 5 s of a lease";
+                if (s.a.send && back && sent >= 0 && s.now - sent < 4000)
+                    fault = "the client asks within 4 s because of the link";
+                if (s.a.send && !s.c.link)
+                    fault = "the client sends without a link";
+                if (s.a.send)
+                    sent = s.now;
+                if (s.a.send || s.a.remove)
+                    back = 0; /* the end of a lease is a reason of its own to ask */
             }
             if (fault == NULL)
                 fault = client_fault(&s.c);
@@ -929,6 +1133,9 @@ int main(int argc, char **argv)
         test_netlink();
         test_dhcp_messages();
         test_dhcp_client();
+        test_dhcp_link();
+        test_dhcp_packet();
+        test_link_events();
         test_resolv_dir();
     } else if (argc == 3 && strcmp(argv[1], "fuzz") == 0) {
         long count = 0;

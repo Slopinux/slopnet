@@ -4,6 +4,11 @@
  * struct dhcp_action. Retransmission follows §4.1: 4 s, doubled up to 64 s, without
  * the optional random jitter. While RENEWING or REBINDING a request is repeated after
  * half the time left until T2 or the lease end, but not sooner than 60 s.
+ *
+ * When the link comes back, the network may be another one. The client asks at once whether
+ * its lease still holds (INIT-REBOOT, §3.2). A NAK ends the lease. Without an answer the
+ * client starts over with a DISCOVER, but keeps the address until another lease replaces it
+ * or its time is over, as §3.2 allows (slopnet-003).
  */
 
 
@@ -16,6 +21,8 @@
 #define MIN_RENEW_RETRY_MS 60000LL
 #define REQUEST_TRIES 4
 #define NAK_DELAY_MS 4000LL
+/* A link that comes and goes must not cause more messages than an unanswered request. */
+#define LINK_PAUSE_MS FIRST_BACKOFF_MS
 /* A server can keep the client busy with very short leases. So every lease counts as at least
  * 10 s, and a T1 below 5 s is not used: two renewals are at least 5 s apart (slopnet-002). */
 #define MIN_LEASE_S 10U
@@ -31,6 +38,8 @@ const char *dhcp_state_name(enum dhcp_state s)
     case DHCP_BOUND: return "bound";
     case DHCP_RENEWING: return "renewing";
     case DHCP_REBINDING: return "rebinding";
+    case DHCP_INIT_REBOOT: return "init-reboot";
+    case DHCP_REBOOTING: return "rebooting";
     }
     return "?";
 }
@@ -42,6 +51,8 @@ void dhcp_start(struct dhcp_client *c, const uint8_t mac[6], uint32_t xid, long 
     c->xid = xid;
     c->state = DHCP_INIT;
     c->wake_ms = now;
+    c->link = 1;
+    c->sent_ms = now - LINK_PAUSE_MS;
 }
 
 void dhcp_set_xid(struct dhcp_client *c, uint32_t xid)
@@ -71,6 +82,16 @@ static long long at(const struct dhcp_client *c, uint32_t seconds)
     if (seconds == DHCP_INFINITE)
         return NEVER;
     return c->bound_ms + (long long)seconds * 1000LL;
+}
+
+/* The next timer: `when`, or never without a link, but always the end of the lease. */
+static void set_wake(struct dhcp_client *c, long long when)
+{
+    if (!c->link)
+        when = NEVER;
+    if (c->have_lease && at(c, c->lease.lease) < when)
+        when = at(c, c->lease.lease);
+    c->wake_ms = when;
 }
 
 static int usable_unicast(const uint8_t a[4])
@@ -127,20 +148,22 @@ static void send_msg(struct dhcp_client *c, long long now, struct dhcp_action *a
                         ciaddr, requested, server);
     a->send = a->len > 0;
     a->broadcast = broadcast;
+    a->unconfigured = ciaddr == NULL;
+    c->sent_ms = now;
 }
 
 static void send_discover(struct dhcp_client *c, long long now, struct dhcp_action *a)
 {
     send_msg(c, now, a, DHCPDISCOVER, NULL, NULL, NULL, 1);
     c->tries++;
-    c->wake_ms = now + backoff(c->tries);
+    set_wake(c, now + backoff(c->tries));
 }
 
 static void send_select_request(struct dhcp_client *c, long long now, struct dhcp_action *a)
 {
     send_msg(c, now, a, DHCPREQUEST, NULL, c->offer.addr, c->offer.server, 1);
     c->tries++;
-    c->wake_ms = now + backoff(c->tries);
+    set_wake(c, now + backoff(c->tries));
 }
 
 /* Repeat after half the time left until `deadline`, at least 60 s, at most deadline. */
@@ -156,6 +179,15 @@ static long long renew_retry(long long now, long long deadline)
     return now + wait < deadline ? now + wait : deadline;
 }
 
+/* Go back to INIT. An address that is set stays. */
+static void start_over(struct dhcp_client *c, long long now, long long delay)
+{
+    c->state = DHCP_INIT;
+    c->tries = 0;
+    set_wake(c, now + delay);
+}
+
+/* The lease is over: give the address up and go back to INIT. */
 static void restart(struct dhcp_client *c, long long now, long long delay,
                     struct dhcp_action *a)
 {
@@ -164,9 +196,7 @@ static void restart(struct dhcp_client *c, long long now, long long delay,
         a->removed = c->lease;
         c->have_lease = 0;
     }
-    c->state = DHCP_INIT;
-    c->tries = 0;
-    c->wake_ms = now + delay;
+    start_over(c, now, delay);
 }
 
 static void bind_lease(struct dhcp_client *c, long long now, const struct dhcp_lease *l,
@@ -182,8 +212,23 @@ static void bind_lease(struct dhcp_client *c, long long now, const struct dhcp_l
     c->bound_ms = now;
     c->state = DHCP_BOUND;
     c->tries = 0;
-    c->wake_ms = at(c, c->lease.t1);
+    set_wake(c, at(c, c->lease.t1));
     a->apply = 1;
+}
+
+void dhcp_link(struct dhcp_client *c, long long now, int up, struct dhcp_action *a)
+{
+    long long when = c->sent_ms + LINK_PAUSE_MS;
+
+    memset(a, 0, sizeof *a);
+    if (up == c->link)
+        return;
+    c->link = up;
+    c->state = c->have_lease ? DHCP_INIT_REBOOT : DHCP_INIT;
+    c->tries = 0;
+    set_wake(c, when > now ? when : now);
+    /* The kernel drops the routes of an interface that is set down. */
+    a->apply = up && c->have_lease;
 }
 
 void dhcp_tick(struct dhcp_client *c, long long now, struct dhcp_action *a)
@@ -191,7 +236,24 @@ void dhcp_tick(struct dhcp_client *c, long long now, struct dhcp_action *a)
     memset(a, 0, sizeof *a);
     if (now < c->wake_ms)
         return;
+    if (c->have_lease && now >= at(c, c->lease.lease)) {
+        restart(c, now, 0, a);
+        return;
+    }
+    if (!c->link) {
+        set_wake(c, NEVER);
+        return;
+    }
     switch (c->state) {
+    case DHCP_INIT_REBOOT:
+        c->state = DHCP_REBOOTING;
+        c->start_ms = now;
+        send_msg(c, now, a, DHCPREQUEST, NULL, c->lease.addr, NULL, 1);
+        set_wake(c, now + backoff(1));
+        break;
+    case DHCP_REBOOTING:
+        start_over(c, now, 0); /* no answer */
+        break;
     case DHCP_INIT:
         c->state = DHCP_SELECTING;
         c->tries = 0;
@@ -203,7 +265,7 @@ void dhcp_tick(struct dhcp_client *c, long long now, struct dhcp_action *a)
         break;
     case DHCP_REQUESTING:
         if (c->tries >= REQUEST_TRIES) {
-            restart(c, now, 0, a);
+            start_over(c, now, 0);
             break;
         }
         send_select_request(c, now, a);
@@ -217,19 +279,15 @@ void dhcp_tick(struct dhcp_client *c, long long now, struct dhcp_action *a)
         if (now >= at(c, c->lease.t2)) {
             c->state = DHCP_REBINDING;
             send_msg(c, now, a, DHCPREQUEST, c->lease.addr, NULL, NULL, 1);
-            c->wake_ms = renew_retry(now, at(c, c->lease.lease));
+            set_wake(c, renew_retry(now, at(c, c->lease.lease)));
             break;
         }
         send_msg(c, now, a, DHCPREQUEST, c->lease.addr, NULL, NULL, 0);
-        c->wake_ms = renew_retry(now, at(c, c->lease.t2));
+        set_wake(c, renew_retry(now, at(c, c->lease.t2)));
         break;
     case DHCP_REBINDING:
-        if (now >= at(c, c->lease.lease)) {
-            restart(c, now, 0, a); /* the lease is over: give the address up */
-            break;
-        }
         send_msg(c, now, a, DHCPREQUEST, c->lease.addr, NULL, NULL, 1);
-        c->wake_ms = renew_retry(now, at(c, c->lease.lease));
+        set_wake(c, renew_retry(now, at(c, c->lease.lease)));
         break;
     }
 }
@@ -241,7 +299,7 @@ void dhcp_receive(struct dhcp_client *c, long long now, const uint8_t *buf, size
     struct dhcp_lease l;
 
     memset(a, 0, sizeof *a);
-    if (c->state == DHCP_INIT || c->state == DHCP_BOUND)
+    if (c->state == DHCP_INIT || c->state == DHCP_INIT_REBOOT || c->state == DHCP_BOUND)
         return;
     if (dhcp_parse(buf, len, c->xid, c->mac, &m) != DHCP_OK)
         return;
@@ -259,7 +317,7 @@ void dhcp_receive(struct dhcp_client *c, long long now, const uint8_t *buf, size
         if (!m.have_server || memcmp(m.server, c->offer.server, 4) != 0)
             return; /* another server's answer: not the one we asked */
         if (m.type == DHCPNAK) {
-            restart(c, now, NAK_DELAY_MS, a);
+            start_over(c, now, NAK_DELAY_MS); /* the offer is off, not a lease we have */
             return;
         }
         if (m.type != DHCPACK || lease_from(&m, &l) < 0)
@@ -268,12 +326,14 @@ void dhcp_receive(struct dhcp_client *c, long long now, const uint8_t *buf, size
         return;
     case DHCP_RENEWING:
     case DHCP_REBINDING:
-        /* While renewing only the leasing server may answer; rebinding, any server. */
+    case DHCP_REBOOTING:
+        /* While renewing only the leasing server may answer; otherwise any server. */
         if (c->state == DHCP_RENEWING &&
             (!m.have_server || memcmp(m.server, c->lease.server, 4) != 0))
             return;
         if (m.type == DHCPNAK) {
-            restart(c, now, NAK_DELAY_MS, a);
+            /* In another network a NAK is the normal answer: ask for an address at once. */
+            restart(c, now, c->state == DHCP_REBOOTING ? 0 : NAK_DELAY_MS, a);
             return;
         }
         if (m.type != DHCPACK || lease_from(&m, &l) < 0)
