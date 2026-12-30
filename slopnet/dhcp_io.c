@@ -290,10 +290,19 @@ static int send_action(int fd, unsigned int index, const struct dhcp_client *c,
 static void act(int fd, const char *iface, unsigned int index, const struct dhcp_client *c,
                 const struct dhcp_action *a)
 {
+    static int said_short; /* once, because it is asked again and again */
+
     if (a->remove)
         remove_lease(iface, index, &a->removed);
-    if (a->apply)
+    if (a->too_short != 0 && !said_short) {
+        said_short = 1;
+        net_error("dhcp: %s: the server gives a lease of only %u s; one below %u s is not used",
+                  iface, (unsigned int)a->too_short, DHCP_MIN_LEASE);
+    }
+    if (a->apply) {
+        said_short = 0;
         apply(iface, index, &c->lease);
+    }
     if (a->send) {
         int ret = send_action(fd, index, c, a);
 

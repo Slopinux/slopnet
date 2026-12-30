@@ -472,6 +472,24 @@ def test_renewal(guest: Guest, network: Network) -> None:
           "bound 192.168.7.50/16 lease 20" in said[-2:], said)
     guest.run("slopnet route del default via 192.168.7.2 dev eth0")
 
+    # The same if it leads to the router of the lease: whoever set it keeps it.
+    renewed(guest, network)
+    guest.run("slopnet route del default via 192.168.7.1 dev eth0")
+    guest.run("slopnet route add default via 192.168.7.1 dev eth0")
+    static = "inet default via=192.168.7.1 dev=eth0 proto=static scope=global"
+    renewed(guest, network)
+    network.router = None
+    renewed(guest, network)
+    check("a route of somebody else through the same router stays without one in the lease",
+          static in guest.run("slopnet route"), guest.run("slopnet route"))
+    network.router = "192.168.7.2"
+    renewed(guest, network)
+    check("and another router in the lease does not replace it",
+          static in guest.run("slopnet route") and guest.routers() == ["192.168.7.1"],
+          guest.run("slopnet route"))
+    network.router = "192.168.7.1"
+    renewed(guest, network)
+
     # The end of a lease whose mask has changed, without any answer.
     renewed(guest, network)
     network.answering = False
@@ -479,6 +497,7 @@ def test_renewal(guest: Guest, network: Network) -> None:
           guest.wait(lambda: guest.said()[-1] == "lease of 192.168.7.50 ended; address removed",
                      30), guest.said())
     state = guest.state()
+    # Without any address the kernel also drops the route of somebody else.
     check("at the end of the lease everything of it goes", state == ([], [], ["192.0.2.53"]),
           state)
 
@@ -503,15 +522,32 @@ def test_quiet(guest: Guest, network: Network) -> None:
     check("but it sets a route again that somebody has deleted",
           guest.routers() == ["192.168.7.1"] and len(guest.said()) == before, guest.said())
 
+    # The server makes the lease shorter than the client can keep it.
     network.times = (1, 0, 0)
-    renewed(guest, network)
-    count, before = len(network.requests), len(guest.said())
+    count = len(network.requests)
+    guest.wait(lambda: len(network.requests) > count, 12)
+    time.sleep(0.9)
+    check("a lease of 1 s is given up before it is over",
+          guest.state() == ([], [], ["192.0.2.53"]), guest.state())
+    said = guest.said()[before:]
+    check("the log says why", len(said) == 2 and "lease of 192.168.7.50 ended; address removed" in said and
+          any("a lease of only 1 s" in line for line in said), said)
+    count, inode = len(network.requests), guest.run("stat /etc/resolv.conf")
     time.sleep(21)
-    count = len(network.requests) - count
-    check("a lease of 1 s is renewed every 5 s", 3 <= count <= 5, count)
-    check("without a message or a write", len(guest.said()) == before and
-          guest.run("stat /etc/resolv.conf") == inode, guest.said()[before:])
-    check("and the address stays", guest.addresses() == ["192.168.7.50/24"], guest.addresses())
+    check("it is not asked for again and again", len(network.requests) - count <= 12,
+          len(network.requests) - count)
+    check("without a message, a write or an address", len(guest.said()) == before + 2 and
+          guest.run("stat /etc/resolv.conf") == inode and guest.addresses() == [], guest.said()[before:])
+    network.times = (10, 0, 0)
+    bound = "bound 192.168.7.50/24 via 192.168.7.1 lease 10"
+    check("a lease of 10 s is used", guest.wait(lambda: guest.said()[-1] == bound, 70), guest.said())
+    renewed(guest, network)  # one second after the answer
+    network.answering = False
+    time.sleep(7)
+    check("without an answer it holds", guest.addresses() == ["192.168.7.50/24"], guest.addresses())
+    time.sleep(2.5)
+    check("and it is over after 10 s", guest.state() == ([], [], ["192.0.2.53"]), guest.state())
+    network.answering = True
 
 
 def test_router_outside(guest: Guest, network: Network) -> None:

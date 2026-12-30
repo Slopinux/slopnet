@@ -266,8 +266,8 @@ the link comes back with a lease: INIT-REBOOT → REBOOTING → BOUND or INIT.
   replaced `/etc/resolv.conf`.
 - **T1 and T2.** They default to 0.5 and 0.875 of the lease. The server's values are
   used only if they are in order.
-- **Very short leases.** A lease below 10 s counts as 10 s, and the server's T1 is not used if
-  it is below 5 s. So a server cannot make the client ask more often than every 5 s (slopnet-002).
+- **Very short leases.** A lease below 10 s is not used, with one message about it, and the server's T1 is not used if
+  it is below 5 s. So a server cannot make the client renew more often than every 5 s (slopnet-002).
 - **Offers.** The first usable offer wins. An offer is refused if it has no server ID,
   no lease time, a zero-length prefix, or an address that is not usable unicast.
 - **No subnet mask.** The address class decides the prefix.

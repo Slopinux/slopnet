@@ -207,7 +207,8 @@ static int change(uint16_t type, int flags, const struct slop_addr *dst, int dst
         rt.rtm_protocol = (uint8_t)protocol;
         rt.rtm_scope = gateway != NULL ? RT_SCOPE_UNIVERSE : RT_SCOPE_LINK;
     } else {
-        /* Delete matches any protocol and scope. */
+        /* Delete matches any scope, and with RTPROT_UNSPEC any protocol. */
+        rt.rtm_protocol = (uint8_t)protocol;
         rt.rtm_scope = RT_SCOPE_NOWHERE;
     }
     nlreq_init(&req, type, (uint16_t)(NLM_F_ACK | flags));
@@ -272,12 +273,11 @@ int net_dhcp_route_set(const struct slop_addr *gateway, unsigned int index)
     nl_close(&nl);
     if (ret < 0)
         return ret;
-    if (now.oif != index)
+    /* A route of somebody else stays theirs, even through the same router. */
+    if (now.oif != index || now.protocol != RTPROT_DHCP)
         return -EEXIST;
     if (now.have_gateway && memcmp(now.gateway.bytes, gateway->bytes, 4) == 0)
         return 0;
-    if (now.protocol != RTPROT_DHCP)
-        return -EEXIST;
     /* The kernel changes the route in one step: there is a default route all the time. */
     return change(RTM_NEWROUTE, NLM_F_REPLACE, &any, 0, gateway, index, 0, RTPROT_DHCP,
                   RTNH_F_ONLINK);
@@ -367,7 +367,7 @@ int cmd_route(int argc, char **argv)
             return NET_FAIL;
     }
     ret = net_route_change(add, &dst, prefix, have_gateway ? &gateway : NULL, index,
-                           (unsigned int)metric, RTPROT_STATIC);
+                           (unsigned int)metric, add ? RTPROT_STATIC : RTPROT_UNSPEC);
     if (ret < 0) {
         net_error("route %s %s: %s", add ? "add" : "del", argv[2], strerror(-ret));
         return NET_FAIL;

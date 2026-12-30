@@ -602,11 +602,53 @@ static void test_dhcp_client(void)
     sim_bind(&s, 1000, 0, 2000);
     expect(s.c.lease.t1 == 500 && s.c.lease.t2 == 875, "T2 after the lease is ignored");
 
-    /* Very short times: two requests of a renewed lease are at least 5 s apart. */
-    sim_bind(&s, 1, 0, 0);
-    expect(s.c.lease.lease == 10 && s.c.lease.t1 == 5 && s.c.lease.t2 == 8 &&
-           s.c.wake_ms == 100 + 5000, "a lease of 1 s counts as 10 s");
-    sim_bind(&s, 9, 1, 2);
+    /* A lease of less than 10 s is never set, and asking for another one gets slower. */
+    {
+        struct server_reply offer_9 = { DHCPOFFER, ip15, srv_a, 9, 0, 0, 24 };
+        struct server_reply ack_1 = { DHCPACK, ip15, srv_a, 1, 0, 0, 24 };
+        struct server_reply other_1 = { DHCPACK, ip16, srv_a, 1, 0, 0, 24 };
+        int asked = 0;
+
+        dhcp_start(&s.c, mac, 0x1234, 0);
+        for (long long now = 0; now <= 600000; now = s.c.wake_ms) {
+            sim_tick(&s, now);
+            asked += s.a.send;
+            sim_reply(&s, &offer_9);
+            if (s.a.too_short != 9 || s.a.send || s.c.have_lease)
+                asked = -1000;
+        }
+        expect(asked >= 5 && asked <= 15, "an offer of 9 s is ignored, 15 times in 10 minutes at most");
+
+        dhcp_start(&s.c, mac, 0x1234, 0);
+        sim_tick(&s, 0);
+        sim_reply(&s, &offer_a);
+        s.now = 100;
+        sim_reply(&s, &ack_1);
+        expect(s.a.too_short == 1 && !s.a.apply && !s.c.have_lease && s.c.state == DHCP_INIT &&
+               s.c.wake_ms == 100 + 4000, "a lease of 1 s after a good offer is not set");
+
+        /* The server makes the lease that is set shorter: it ends before the new time is over. */
+        sim_bind(&s, 1000, 0, 0);
+        sim_tick(&s, 500100);
+        sim_reply(&s, &ack_1);
+        expect(s.a.remove && !s.a.apply && !s.a.send && !s.c.have_lease &&
+               s.c.wake_ms == 500100 + 4000, "a renewal for 1 s removes the address at once");
+        sim_bind(&s, 1000, 0, 0);
+        sim_tick(&s, 500100);
+        sim_reply(&s, &other_1);
+        expect(s.a.remove && !s.c.have_lease, "and so does one with another address");
+    }
+    /* No answer any more: the address is there until the end of the lease and not longer. */
+    sim_bind(&s, 10, 0, 0);
+    while (s.c.wake_ms < 100 + 10000)
+        sim_tick(&s, s.c.wake_ms);
+    sim_tick(&s, 100 + 9999);
+    expect(!s.a.remove && s.c.have_lease && s.c.wake_ms == 100 + 10000,
+           "a lease of 10 s holds for 9.999 s");
+    sim_tick(&s, 100 + 10000);
+    expect(s.a.remove && !s.c.have_lease, "and ends after 10 s");
+    /* Two requests of a renewed lease are at least 5 s apart. */
+    sim_bind(&s, 10, 1, 2);
     expect(s.c.lease.lease == 10 && s.c.lease.t1 == 5 && s.c.lease.t2 == 8,
            "T1 of 1 s falls back to the defaults");
     sim_bind(&s, 3600, 4, 0);
@@ -880,6 +922,8 @@ static const char *client_fault(const struct dhcp_client *c)
         return NULL;
     if (c->lease.prefix < 1 || c->lease.prefix > 32)
         return "the client keeps a lease with a bad prefix";
+    if (c->lease.lease < DHCP_MIN_LEASE)
+        return "the client keeps a lease that is too short";
     if (c->lease.t1 < 5 || c->lease.t2 < c->lease.t1 || c->lease.lease < c->lease.t2)
         return "the client keeps a lease with times out of order or below 5 s";
     if (c->lease.lease != DHCP_INFINITE &&

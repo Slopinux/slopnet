@@ -54,6 +54,7 @@
 #define RTA_TABLE    15
 
 #define RT_TABLE_MAIN 254
+#define RTPROT_UNSPEC 0
 #define RTPROT_KERNEL 2
 #define RTPROT_BOOT   3
 #define RTPROT_STATIC 4

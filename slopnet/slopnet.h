@@ -52,12 +52,13 @@ int net_link_mac(unsigned int index, uint8_t *mac, size_t size);
 /* 1 if an interface is up and has a carrier, 0 if not, or a negative errno. */
 int net_link_ready(unsigned int index);
 int net_addr_change(int add, const struct slop_addr *addr, int prefix, unsigned int index);
+/* A route is removed only if it has this protocol, or with RTPROT_UNSPEC any. */
 int net_route_change(int add, const struct slop_addr *dst, int dst_len,
                      const struct slop_addr *gateway, unsigned int index,
                      unsigned int metric, int protocol);
 /* Make `gateway` the IPv4 default route of `slopnet dhcp` (proto dhcp). It replaces an
  * older one of the same interface, and may be outside the subnet. -EEXIST if somebody
- * else has set another one. */
+ * else has set one, also through the same router. */
 int net_dhcp_route_set(const struct slop_addr *gateway, unsigned int index);
 
 #define NET_RESOLV_CONF "/etc/resolv.conf"

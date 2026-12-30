@@ -23,9 +23,8 @@
 #define NAK_DELAY_MS 4000LL
 /* A link that comes and goes must not cause more messages than an unanswered request. */
 #define LINK_PAUSE_MS FIRST_BACKOFF_MS
-/* A server can keep the client busy with very short leases. So every lease counts as at least
- * 10 s, and a T1 below 5 s is not used: two renewals are at least 5 s apart (slopnet-002). */
-#define MIN_LEASE_S 10U
+/* A server can keep the client busy with very short leases. So a lease below DHCP_MIN_LEASE is
+ * refused, and a T1 below 5 s is not used: two renewals are at least 5 s apart (slopnet-002). */
 #define MIN_T1_S 5U
 #define NEVER 0x7fffffffffffffffLL
 
@@ -101,10 +100,12 @@ static int usable_unicast(const uint8_t a[4])
     return 1;
 }
 
-/* Turn an OFFER or ACK into a lease; 0, or -1 if it is not usable. */
-static int lease_from(const struct dhcp_msg *m, struct dhcp_lease *l)
+/* Turn an OFFER or ACK into a lease; 0, or -1 if it is not usable. *too_short is the time of a lease
+ * that would be usable if it were not so short, else 0. */
+static int lease_from(const struct dhcp_msg *m, struct dhcp_lease *l, uint32_t *too_short)
 {
     memset(l, 0, sizeof *l);
+    *too_short = 0;
     if (!usable_unicast(m->yiaddr) || !m->have_server || m->lease == 0)
         return -1;
     memcpy(l->addr, m->yiaddr, 4);
@@ -121,7 +122,11 @@ static int lease_from(const struct dhcp_msg *m, struct dhcp_lease *l)
     }
     l->ndns = m->ndns;
     memcpy(l->dns, m->dns, sizeof l->dns);
-    l->lease = m->lease < MIN_LEASE_S ? MIN_LEASE_S : m->lease;
+    l->lease = m->lease;
+    if (l->lease < DHCP_MIN_LEASE) {
+        *too_short = l->lease;
+        return -1;
+    }
     if (l->lease == DHCP_INFINITE) {
         l->t1 = l->t2 = DHCP_INFINITE;
         return 0;
@@ -292,6 +297,16 @@ void dhcp_tick(struct dhcp_client *c, long long now, struct dhcp_action *a)
     }
 }
 
+/* An ACK for a lease that is too short. If it is for the address that is set, that one is ours only for
+ * a moment longer: give it up now, before the server can give it to somebody else. */
+static void refuse_ack(struct dhcp_client *c, long long now, int ours, struct dhcp_action *a)
+{
+    if (ours)
+        restart(c, now, NAK_DELAY_MS, a);
+    else
+        start_over(c, now, NAK_DELAY_MS);
+}
+
 void dhcp_receive(struct dhcp_client *c, long long now, const uint8_t *buf, size_t len,
                   struct dhcp_action *a)
 {
@@ -306,7 +321,7 @@ void dhcp_receive(struct dhcp_client *c, long long now, const uint8_t *buf, size
     switch (c->state) {
     case DHCP_SELECTING:
         /* The first usable offer wins (§4.4.1 allows any choice). */
-        if (m.type != DHCPOFFER || lease_from(&m, &l) < 0)
+        if (m.type != DHCPOFFER || lease_from(&m, &l, &a->too_short) < 0)
             return;
         c->offer = l;
         c->state = DHCP_REQUESTING;
@@ -320,8 +335,13 @@ void dhcp_receive(struct dhcp_client *c, long long now, const uint8_t *buf, size
             start_over(c, now, NAK_DELAY_MS); /* the offer is off, not a lease we have */
             return;
         }
-        if (m.type != DHCPACK || lease_from(&m, &l) < 0)
+        if (m.type != DHCPACK)
             return;
+        if (lease_from(&m, &l, &a->too_short) < 0) {
+            if (a->too_short != 0)
+                refuse_ack(c, now, c->have_lease && memcmp(c->lease.addr, l.addr, 4) == 0, a);
+            return;
+        }
         bind_lease(c, now, &l, a);
         return;
     case DHCP_RENEWING:
@@ -336,8 +356,13 @@ void dhcp_receive(struct dhcp_client *c, long long now, const uint8_t *buf, size
             restart(c, now, c->state == DHCP_REBOOTING ? 0 : NAK_DELAY_MS, a);
             return;
         }
-        if (m.type != DHCPACK || lease_from(&m, &l) < 0)
+        if (m.type != DHCPACK)
             return;
+        if (lease_from(&m, &l, &a->too_short) < 0) {
+            if (a->too_short != 0)
+                refuse_ack(c, now, 1, a);
+            return;
+        }
         bind_lease(c, now, &l, a);
         return;
     default:

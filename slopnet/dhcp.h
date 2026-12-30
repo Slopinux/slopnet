@@ -23,6 +23,7 @@
 #define DHCP_MAX_LEN     576   /* what a client must accept (RFC 2131 §2) */
 #define DHCP_MAX_DNS     3
 #define DHCP_INFINITE    0xffffffffU
+#define DHCP_MIN_LEASE   10U   /* a lease of fewer seconds is not used (slopnet-002) */
 
 enum dhcp_type {
     DHCPDISCOVER = 1,
@@ -96,7 +97,7 @@ struct dhcp_lease {
     uint8_t router[4];
     int ndns;
     uint8_t dns[DHCP_MAX_DNS][4];
-    uint32_t lease;   /* seconds, at least 10, or DHCP_INFINITE */
+    uint32_t lease;   /* seconds, at least DHCP_MIN_LEASE, or DHCP_INFINITE */
     uint32_t t1;
     uint32_t t2;
 };
@@ -124,6 +125,7 @@ struct dhcp_action {
     int send;              /* send buf[0..len) */
     int broadcast;         /* to 255.255.255.255, else unicast to c->lease.server */
     int unconfigured;      /* from 0.0.0.0, even if the interface has an address */
+    uint32_t too_short;    /* the server gives a lease of so many seconds: not used */
     uint8_t buf[DHCP_MAX_LEN];
     size_t len;
 };
