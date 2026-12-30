@@ -559,6 +559,7 @@ def test_write_resolv():
         check("an existing resolv.conf and a stale temporary file are replaced",
               code == 0 and target.read_bytes() == text and mode(target) == 0o644 and
               not temp.exists(), f"{code} {err!r}")
+        target.write_bytes(b"nameserver 198.51.100.9\n")
         victim.write_bytes(b"untouched\n")
         temp.symlink_to(victim)
         code, err = write(target, "192.0.2.1", "2001:db8::1")
@@ -569,6 +570,31 @@ def test_write_resolv():
         code, err = write(target)
         check("no nameservers gives a file with only the comment line",
               code == 0 and target.read_bytes() == b"# Written by slopnet\n", f"{code} {err!r}")
+
+        # A file that says the same is not written again (slopnet-002), so its inode stays.
+        # Another mode, owner or text, or a link, is not the same.
+        write(target, "192.0.2.1", "2001:db8::1")
+        before = target.stat()
+        code, err = write(target, "192.0.2.1", "2001:db8::1")
+        after = target.stat()
+        check("the same nameservers are not written again",
+              code == 0 and (after.st_ino, after.st_mtime_ns, after.st_ctime_ns) ==
+              (before.st_ino, before.st_mtime_ns, before.st_ctime_ns), f"{code} {err!r}")
+        target.chmod(0o664)
+        code, err = write(target, "192.0.2.1", "2001:db8::1")
+        check("the same nameservers in a file of another mode are written",
+              code == 0 and mode(target) == 0o644 and target.stat().st_ino != before.st_ino,
+              f"{code} {err!r} {oct(mode(target))}")
+        target.rename(victim)
+        target.symlink_to(victim)
+        code, err = write(target, "192.0.2.1", "2001:db8::1")
+        check("a link to a file with the same nameservers is replaced",
+              code == 0 and not target.is_symlink() and target.read_bytes() == text,
+              f"{code} {err!r}")
+        target.write_bytes(text + b"#")
+        code, err = write(target, "192.0.2.1", "2001:db8::1")
+        check("a longer file that begins with the same text is replaced",
+              code == 0 and target.read_bytes() == text, f"{code} {err!r}")
 
         # A file-size limit of 0 with the default action kills the writer at its first
         # write, so the temporary file stays as it was created: never group- or

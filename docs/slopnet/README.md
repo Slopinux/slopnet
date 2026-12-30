@@ -128,7 +128,8 @@ slopnet dhcp: IFACE: lease of ADDR ended[; address removed]
 ```
 
 The log says only what was done: `via ROUTER` is there only if that is the default route
-now, and `address removed` only if the command removed it. An error comes before the line.
+now, and `address removed` only if the command removed it. An error has its own line. A
+renewal that changes nothing prints nothing, and does not write `/etc/resolv.conf`.
 
 A renewed lease may have another router, mask or name server. What is new is set before what
 it replaces goes, so the interface always has its address, and always a default route if only
@@ -199,8 +200,10 @@ options are ignored. `slopnet up` replaces the file with its configured nameserv
 `slopnet dhcp` replaces it with a lease's nameservers while the lease has option 6;
 when the lease ends, the client stops, or a later lease has no nameservers, it
 restores the nameservers from `/etc/slop/slopnet` (or an empty list) if it had replaced
-the file. The writer creates `/etc/resolv.conf.slopnet` with mode 0644 whatever the
-umask, write it, `fsync` it, rename it into place and `fsync` `/etc`, so a reader
+the file. If the file is already exactly what would be written, with mode 0644 and owned by the
+caller, it is left alone. Otherwise the writer creates `/etc/resolv.conf.slopnet` with
+mode 0644 whatever the
+umask, writes it, `fsync`s it, renames it into place and `fsync`s `/etc`, so a reader
 never sees a half-written file, the file is never writable by group or others, a
 crash does not leave an empty one, and once the file is written without an error
 the rename is on disk too, so a crash right after does not bring back the old one
@@ -245,6 +248,8 @@ REQUESTING → BOUND → RENEWING (at T1) → REBINDING (at T2) → INIT when th
   replaced `/etc/resolv.conf`.
 - **T1 and T2.** They default to 0.5 and 0.875 of the lease. The server's values are
   used only if they are in order.
+- **Very short leases.** A lease below 10 s counts as 10 s, and the server's T1 is not used if
+  it is below 5 s. So a server cannot make the client ask more often than every 5 s (slopnet-002).
 - **Offers.** The first usable offer wins. An offer is refused if it has no server ID,
   no lease time, a zero-length prefix, or an address that is not usable unicast.
 - **No subnet mask.** The address class decides the prefix.
@@ -325,7 +330,8 @@ int slop_tcp_connect_addrs(const struct slop_addr *addrs, size_t count,
   run only where the kernel refuses them (not root, no `CAP_NET_ADMIN`).
 - `make slopnet-unit`: hand-made netlink and DHCP cases. These include malformed
   messages and the DHCP client run against a simulated clock and server.
-- `make slopnet-fuzz`: 12,000 generated inputs per parser (netlink, DHCP). The test
+- `make slopnet-fuzz`: 12,000 generated inputs per parser (netlink, DHCP), and 12,000 runs of
+  the DHCP client against a server that answers at random. The test
   binary is built with UBSan traps.
 - `make resolv-unit` / `resolv-fuzz`: sloplibc's DNS parser with hand-made replies
   and 12,000 generated ones, plus the API's argument handling, built with UBSan traps

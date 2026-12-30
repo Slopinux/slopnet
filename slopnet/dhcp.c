@@ -16,6 +16,10 @@
 #define MIN_RENEW_RETRY_MS 60000LL
 #define REQUEST_TRIES 4
 #define NAK_DELAY_MS 4000LL
+/* A server can keep the client busy with very short leases. So every lease counts as at least
+ * 10 s, and a T1 below 5 s is not used: two renewals are at least 5 s apart (slopnet-002). */
+#define MIN_LEASE_S 10U
+#define MIN_T1_S 5U
 #define NEVER 0x7fffffffffffffffLL
 
 const char *dhcp_state_name(enum dhcp_state s)
@@ -96,20 +100,20 @@ static int lease_from(const struct dhcp_msg *m, struct dhcp_lease *l)
     }
     l->ndns = m->ndns;
     memcpy(l->dns, m->dns, sizeof l->dns);
-    l->lease = m->lease;
-    if (m->lease == DHCP_INFINITE) {
+    l->lease = m->lease < MIN_LEASE_S ? MIN_LEASE_S : m->lease;
+    if (l->lease == DHCP_INFINITE) {
         l->t1 = l->t2 = DHCP_INFINITE;
         return 0;
     }
     /* Defaults 0.5 and 0.875 of the lease (§4.4.5); use the server's only if ordered. */
-    l->t1 = m->lease / 2;
-    l->t2 = (uint32_t)((uint64_t)m->lease * 7 / 8);
-    if (m->t1 != 0 && m->t2 != 0 && m->t1 < m->t2 && m->t2 < m->lease) {
+    l->t1 = l->lease / 2;
+    l->t2 = (uint32_t)((uint64_t)l->lease * 7 / 8);
+    if (m->t1 >= MIN_T1_S && m->t2 != 0 && m->t1 < m->t2 && m->t2 < l->lease) {
         l->t1 = m->t1;
         l->t2 = m->t2;
-    } else if (m->t1 != 0 && m->t2 == 0 && m->t1 < l->t2) {
+    } else if (m->t1 >= MIN_T1_S && m->t2 == 0 && m->t1 < l->t2) {
         l->t1 = m->t1;
-    } else if (m->t2 != 0 && m->t1 == 0 && m->t2 < m->lease && l->t1 < m->t2) {
+    } else if (m->t2 != 0 && m->t1 == 0 && m->t2 < l->lease && l->t1 < m->t2) {
         l->t2 = m->t2;
     }
     return 0;

@@ -4,7 +4,8 @@
  * The file is replaced, never edited in place: the new text goes to PATH.slopnet,
  * which is synced and then renamed over PATH, so a reader sees the old file or the
  * new one. The directory is synced after the rename, so once the call has returned
- * 0 the new file also survives a crash (D-086).
+ * 0 the new file also survives a crash (D-086). A file that says the same already is
+ * left alone, so that a renewed lease does not write to the disk (slopnet-002).
  */
 
 #include <errno.h>
@@ -51,6 +52,31 @@ static int sync_dir(const char *dir)
     return ret;
 }
 
+/* 1 if the file at `path` is just what would be written: this text, our own regular file,
+ * mode 0644. Anything else, an error too, is 0 and the file is written. */
+static int same_file(const char *path, const char *want, size_t len)
+{
+    char have[TEXT_MAX + 1];
+    struct stat st;
+    size_t got = 0;
+    ssize_t n = 1;
+    int same;
+    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+
+    if (fd < 0)
+        return 0;
+    same = fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && (st.st_mode & 07777) == 0644 &&
+           st.st_uid == geteuid();
+    while (same && n > 0 && got < sizeof have) {
+        n = read(fd, have + got, sizeof have - got);
+        if (n > 0)
+            got += (size_t)n;
+    }
+    same = same && n == 0 && got == len && memcmp(have, want, len) == 0;
+    (void)close(fd);
+    return same;
+}
+
 int net_write_resolv_file(const char *path, const struct slop_addr *ns, int count)
 {
     char tmp[TMP_PATH_MAX];
@@ -80,6 +106,8 @@ int net_write_resolv_file(const char *path, const struct slop_addr *ns, int coun
             return -EINVAL;
         len += (size_t)n;
     }
+    if (same_file(path, buf, len))
+        return 0;
     /* A file left by an interrupted run, or anything else put there. */
     if (unlink(tmp) < 0 && errno != ENOENT)
         return -errno;

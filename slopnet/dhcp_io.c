@@ -100,10 +100,25 @@ static int open_socket(const char *iface)
     return fd;
 }
 
-/* The lease whose address, route and name servers are set now. A renewed lease with
- * another mask or router replaces what this one says. */
+/* The lease whose address, route and name servers are set now, and how setting each went (0
+ * or a negative errno). A renewed lease with another mask or router replaces what this one
+ * says, and a renewal that changes nothing is not worth a message. */
 static struct dhcp_lease set;
 static int have_set;
+struct outcome {
+    int address;
+    int route;
+    int resolver;
+};
+static struct outcome set_outcome;
+
+/* Whether two leases set the same; their times may differ. */
+static int same_settings(const struct dhcp_lease *a, const struct dhcp_lease *b)
+{
+    return memcmp(a->addr, b->addr, 4) == 0 && a->prefix == b->prefix &&
+           a->have_router == b->have_router && memcmp(a->router, b->router, 4) == 0 &&
+           a->ndns == b->ndns && memcmp(a->dns, b->dns, sizeof a->dns) == 0;
+}
 
 static void remove_route(const struct dhcp_lease *l, unsigned int index)
 {
@@ -135,54 +150,58 @@ static void apply(const char *iface, unsigned int index, const struct dhcp_lease
     struct slop_addr addr;
     struct slop_addr router;
     struct slop_addr dns[DHCP_MAX_DNS];
+    struct outcome now = { 0, 0, 0 };
     char text[INET6_ADDRSTRLEN];
     char rtext[INET6_ADDRSTRLEN];
-    int address;
-    int route = 0;
-    int ret;
+    int changed;
 
     /* First what is new, then away with what it replaces: only the mask or the router
      * changes here (another address comes after remove_lease), and the interface has its
      * address and a route all the time. */
     to_addr(l->addr, &addr);
-    address = net_addr_change(1, &addr, l->prefix, index);
-    if (address == -EEXIST)
-        address = 0;
-    if (address < 0)
-        net_error("dhcp: %s: addr add %s/%d: %s", iface, net_addr_text(&addr, text),
-                  l->prefix, strerror(-address));
+    now.address = net_addr_change(1, &addr, l->prefix, index);
+    if (now.address == -EEXIST)
+        now.address = 0;
     if (l->have_router) {
         to_addr(l->router, &router);
-        route = net_dhcp_route_set(&router, index);
-        if (route < 0)
-            net_error("dhcp: %s: route add default via %s: %s", iface,
-                      net_addr_text(&router, rtext),
-                      route == -EEXIST ? "there is another default route" :
-                                         strerror(-route));
+        now.route = net_dhcp_route_set(&router, index);
     }
     if (have_set && set.have_router &&
-        (!l->have_router || (route < 0 && memcmp(set.router, l->router, 4) != 0)))
+        (!l->have_router || (now.route < 0 && memcmp(set.router, l->router, 4) != 0)))
         remove_route(&set, index);
     if (have_set && set.prefix != l->prefix)
         (void)remove_address(iface, index, &set);
-    set = *l;
-    have_set = 1;
     if (l->ndns > 0) {
         for (int i = 0; i < l->ndns; i++)
             to_addr(l->dns[i], &dns[i]);
-        ret = net_write_resolv(dns, l->ndns);
-        if (ret < 0)
-            net_error("dhcp: writing /etc/resolv.conf: %s", strerror(-ret));
-        else
+        now.resolver = net_write_resolv(dns, l->ndns);
+        if (now.resolver == 0)
             wrote_resolv = 1;
     } else {
         restore_resolver();
     }
-    if (address < 0)
+    changed = !have_set || !same_settings(&set, l) || now.address != set_outcome.address ||
+              now.route != set_outcome.route || now.resolver != set_outcome.resolver;
+    set = *l;
+    set_outcome = now;
+    have_set = 1;
+    if (!changed)
+        return;
+    if (now.address < 0)
+        net_error("dhcp: %s: addr add %s/%d: %s", iface, net_addr_text(&addr, text),
+                  l->prefix, strerror(-now.address));
+    if (now.route < 0)
+        net_error("dhcp: %s: route add default via %s: %s", iface,
+                  net_addr_text(&router, rtext),
+                  now.route == -EEXIST ? "there is another default route" :
+                                         strerror(-now.route));
+    if (now.resolver < 0)
+        net_error("dhcp: writing /etc/resolv.conf: %s", strerror(-now.resolver));
+    if (now.address < 0)
         return;
     (void)printf("slopnet dhcp: %s: bound %s/%d", iface, net_addr_text(&addr, text),
                  l->prefix);
-    if (l->have_router && route == 0)
+    if (l->have_router && now.route == 0)
         (void)printf(" via %s", net_addr_text(&router, rtext));
     if (l->lease == DHCP_INFINITE)
         (void)printf(" lease infinite\n");

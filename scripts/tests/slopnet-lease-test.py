@@ -332,6 +332,37 @@ def test_renewal(guest: Guest, network: Network) -> None:
           state)
 
 
+def test_quiet(guest: Guest, network: Network) -> None:
+    """Renewals that change nothing, and leases of a second."""
+    network.answers = {DISCOVER: OFFER, REQUEST: ACK}
+    network.times, network.mask = (20, 5, 15), "255.255.255.0"
+    bound = "bound 192.168.7.50/24 via 192.168.7.1 lease 20"
+    # The wait between two discovers may have grown to 64 s.
+    guest.wait(lambda: guest.said()[-1] == bound, 70)
+    before = len(guest.said())
+    inode = guest.run("stat /etc/resolv.conf")
+    renewed(guest, network)
+    renewed(guest, network)
+    check("a renewal that changes nothing says nothing", len(guest.said()) == before,
+          guest.said()[before:])
+    check("and does not write /etc/resolv.conf", guest.run("stat /etc/resolv.conf") == inode,
+          inode)
+    guest.run("slopnet route del default via 192.168.7.1 dev eth0")
+    renewed(guest, network)
+    check("but it sets a route again that somebody has deleted",
+          guest.routers() == ["192.168.7.1"] and len(guest.said()) == before, guest.said())
+
+    network.times = (1, 0, 0)
+    renewed(guest, network)
+    count, before = len(network.requests), len(guest.said())
+    time.sleep(21)
+    count = len(network.requests) - count
+    check("a lease of 1 s is renewed every 5 s", 3 <= count <= 5, count)
+    check("without a message or a write", len(guest.said()) == before and
+          guest.run("stat /etc/resolv.conf") == inode, guest.said()[before:])
+    check("and the address stays", guest.addresses() == ["192.168.7.50/24"], guest.addresses())
+
+
 def main() -> int:
     with tempfile.TemporaryDirectory(prefix="slopnet-") as directory:
         network = Network(Path(directory))
@@ -340,6 +371,7 @@ def main() -> int:
             if not guest.wait(lambda: "ready" in guest.lines("selftest"), 120):
                 raise RuntimeError("the guest is not ready")
             test_renewal(guest, network)
+            test_quiet(guest, network)
             guest.runner.stdin.write(b"slopctl poweroff\n")
             guest.runner.stdin.flush()
         except (RuntimeError, OSError) as error:

@@ -6,7 +6,8 @@
  *
  *   slopnet-parser-test unit        hand-made inputs, DHCP lease scenarios and the
  *                                   directory the resolv.conf writer syncs
- *   slopnet-parser-test fuzz N      N generated inputs for each parser
+ *   slopnet-parser-test fuzz N      N generated inputs for each parser, and N runs of the
+ *                                   DHCP client against a server that answers at random
  *   slopnet-parser-test write-resolv PATH [ADDR...]
  *                                   call net_write_resolv_file() on a scratch PATH,
  *                                   for tests/slopnet/test_slopnet.py (exit 0, or 1
@@ -561,6 +562,21 @@ static void test_dhcp_client(void)
     sim_bind(&s, 1000, 0, 2000);
     expect(s.c.lease.t1 == 500 && s.c.lease.t2 == 875, "T2 after the lease is ignored");
 
+    /* Very short times: two requests of a renewed lease are at least 5 s apart. */
+    sim_bind(&s, 1, 0, 0);
+    expect(s.c.lease.lease == 10 && s.c.lease.t1 == 5 && s.c.lease.t2 == 8 &&
+           s.c.wake_ms == 100 + 5000, "a lease of 1 s counts as 10 s");
+    sim_bind(&s, 9, 1, 2);
+    expect(s.c.lease.lease == 10 && s.c.lease.t1 == 5 && s.c.lease.t2 == 8,
+           "T1 of 1 s falls back to the defaults");
+    sim_bind(&s, 3600, 4, 0);
+    expect(s.c.lease.lease == 3600 && s.c.lease.t1 == 1800, "so does T1 of 4 s alone");
+    sim_bind(&s, 3600, 4, 6);
+    expect(s.c.lease.t1 == 1800 && s.c.lease.t2 == 3150, "and T1 of 4 s with a good T2");
+    sim_bind(&s, 10, 5, 6);
+    expect(s.c.lease.lease == 10 && s.c.lease.t1 == 5 && s.c.lease.t2 == 6,
+           "10 s and 5 s are used as they are");
+
     /* An infinite lease is never renewed. */
     sim_bind(&s, DHCP_INFINITE, 0, 0);
     expect(s.c.state == DHCP_BOUND && s.c.wake_ms == 0x7fffffffffffffffLL,
@@ -747,6 +763,70 @@ static void fuzz(long count)
                  NAME, count, bad_nl, bad_dhcp);
 }
 
+/* One of a list of values, or any other. */
+static uint32_t some_seconds(void)
+{
+    static const uint32_t values[] = { 0, 1, 2, 4, 5, 9, 10, 11, 60, 3600, 0x7fffffff,
+                                       DHCP_INFINITE - 1, DHCP_INFINITE };
+    size_t i = below(sizeof values / sizeof values[0] + 1);
+
+    return i < sizeof values / sizeof values[0] ? values[i] : (uint32_t)next_rand();
+}
+
+/* What must hold after every step of the client, whatever the server says. */
+static const char *client_fault(const struct dhcp_client *c)
+{
+    if (!c->have_lease)
+        return NULL;
+    if (c->lease.prefix < 1 || c->lease.prefix > 32)
+        return "the client keeps a lease with a bad prefix";
+    if (c->lease.t1 < 5 || c->lease.t2 < c->lease.t1 || c->lease.lease < c->lease.t2)
+        return "the client keeps a lease with times out of order or below 5 s";
+    if (c->lease.lease != DHCP_INFINITE &&
+        c->wake_ms > c->bound_ms + (long long)c->lease.lease * 1000LL)
+        return "the client sleeps longer than its lease";
+    return NULL;
+}
+
+/* A server that answers, or not, with any type, address, mask and times. */
+static void fuzz_client(long count)
+{
+    static const uint8_t types[] = { DHCPOFFER, DHCPOFFER, DHCPACK, DHCPACK, DHCPACK, DHCPNAK };
+    static struct sim s;
+
+    for (long i = 0; i < count; i++) {
+        long long bound = -1; /* when the last lease was acknowledged */
+        const char *fault = NULL;
+
+        dhcp_start(&s.c, mac, 0x1234, 0);
+        s.now = 0;
+        for (int step = 0; step < 60 && fault == NULL; step++) {
+            if (below(2) == 0) {
+                struct server_reply r = { types[below(sizeof types)],
+                                          below(4) ? ip15 : ip16, below(4) ? srv_a : srv_b,
+                                          some_seconds(), some_seconds(), some_seconds(),
+                                          (int)below(33) };
+
+                s.now += (long long)below(3000);
+                sim_reply(&s, &r);
+                if (s.a.apply)
+                    bound = s.now;
+            } else if (s.c.wake_ms != 0x7fffffffffffffffLL) {
+                sim_tick(&s, s.c.wake_ms > s.now ? s.c.wake_ms : s.now);
+                if (s.a.send && bound >= 0 && s.now - bound < 5000)
+                    fault = "the client asks again within 5 s of a lease";
+            }
+            if (fault == NULL)
+                fault = client_fault(&s.c);
+        }
+        checks++;
+        if (fault != NULL) {
+            expect(0, fault);
+            break;
+        }
+    }
+}
+
 /* -------------------------------------------------------------- resolv.conf */
 
 /* The directory the resolv.conf writer syncs after its rename (D-086). */
@@ -861,6 +941,7 @@ int main(int argc, char **argv)
             return 2;
         }
         fuzz(count);
+        fuzz_client(count);
     } else {
         (void)fprintf(stderr, USAGE, argv[0]);
         return 2;

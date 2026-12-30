@@ -87,7 +87,7 @@ struct dhcp_lease {
     uint8_t router[4];
     int ndns;
     uint8_t dns[DHCP_MAX_DNS][4];
-    uint32_t lease;   /* seconds, or DHCP_INFINITE */
+    uint32_t lease;   /* seconds, at least 10, or DHCP_INFINITE */
     uint32_t t1;
     uint32_t t2;
 };

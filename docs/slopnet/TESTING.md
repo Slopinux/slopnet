@@ -12,7 +12,7 @@ STATUS.md for a result from before 2026-12-22 mean [STATUS-ARCHIVE.md](https://g
   covers the shared parser's limits and diagnostics. The `resolv.conf` writer runs on
   a scratch file through `slopnet-parser-test write-resolv`: mode 0644 under umask
   000, 022, 077 and 777, a name without a directory, a stale or symlinked temporary
-  file, error clean-up, a writer killed at its first write by a file-size limit of 0,
+  file, the same text again (nothing is written), error clean-up, a writer killed at its first write by a file-size limit of 0,
   whose temporary file must already have mode 0644 (D-084), and a directory sync that
   fails after the rename (a mode 0300 directory; SKIP if the suite can read it): the
   error is reported and the new file is in place (D-086). The configured nameservers
@@ -27,7 +27,9 @@ STATUS.md for a result from before 2026-12-22 mean [STATUS-ARCHIVE.md](https://g
 - `make slopnet-fuzz` (part of `make check`) — the same binary feeds 12,000
   seed-generated inputs to each of the netlink and DHCP parsers (the DHCP ones also to
   the client): mutated valid messages, random bytes, odd-aligned buffers and oversize
-  inputs. Any trap or a 600-second timeout fails it.
+  inputs. Then 12,000 runs of the DHCP client against a server that answers at random, with any
+  times and masks: the lease must stay valid, and the client may not ask again within 5 s of one.
+  Any trap or a 600-second timeout fails it.
 - `make slopnet-initramfs-test` (part of `make check`) — builds network images from a small base
   with `scripts/make-slopnet-initramfs.py` and compares every file in them, with modules and with
   an empty `load-order`, as for drivers in the kernel. An overlay outside the repository or with a
@@ -66,7 +68,8 @@ STATUS.md for a result from before 2026-12-22 mean [STATUS-ARCHIVE.md](https://g
   commands that come over the serial console (`tests/slopnet/guest-lease`). Renewals with
   another router, mask or name server, without a router, and with a router that the kernel refuses; a
   default route of somebody else; and the end of a lease. Each time the addresses, default routes,
-  `/etc/resolv.conf` and the log are compared.
+  `/etc/resolv.conf` and the log are compared. Renewals without a change, also of a lease of 1 s:
+  no message, no write, and at least 5 s between two requests.
 - `tests/slopnet/boot.sl`, in a booted Slopinux in QEMU without a driver for a network card
   (D-240) — what root can do to `lo`: up and down, addresses and routes added, listed, refused
   twice and deleted, `ping`, `slopnet up` from files in `/etc/slop/slopnet`, `/etc/resolv.conf`

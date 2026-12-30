@@ -359,3 +359,18 @@ decision file; the rules and the index of all decisions are in
   - `make run-tests` there needs the modules of `KERNEL`, as it does here (D-071).
   - The rule for the network modules is also used by other images here. It moves to the top
     `Makefile` when `slopnet/` is removed.
+
+## slopnet-002 — A lease below 10 s counts as 10 s
+
+- **Date:** 2026-12-30 · **Status:** proposed for review (issue #5).
+- **Problem:** a server that gave leases of 1 s got 1,015 requests in a minute. Each answer wrote
+  `/etc/resolv.conf` with `fsync` and a line in the journal, 88 MiB in all.
+- **Choice:** the client counts a lease below 10 s as 10 s and does not use a T1 below 5 s, so it
+  renews every 5 s at most. A renewal that changes nothing is not logged, and `/etc/resolv.conf` is
+  written only if it would become different.
+- **Alternatives:** refusing such a lease leaves the computer without a network. Giving the
+  address up after 1 s, as RFC 2131 asks for, and waiting then would switch the network on and off all
+  the time. Renewing twice a second would keep the rule, but a server that also changes its answers
+  could still keep the disk busy.
+- **Limits:** the address may be used up to 9 s longer than the server allowed. The client asks
+  again after 5 s, so the server can refuse it then.
