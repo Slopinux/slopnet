@@ -67,7 +67,7 @@ STATUS.md for a result from before 2026-12-22 mean [STATUS-ARCHIVE.md](https://g
   and routers on raw Ethernet frames, through a pair of Unix sockets of QEMU's `dgram` network
   (QEMU 7.2 or newer). It decides what each answer says and sees every request. The guest runs the
   commands that come over the serial console (`tests/slopnet/guest-lease`). Renewals with
-  another router, mask or name server, without a router, and with a router that the kernel refuses; a
+  another router, mask or name server, without a router, with one outside the subnet, and with a router that the kernel refuses; a
   default route of somebody else; and the end of a lease. Each time the addresses, default routes,
   `/etc/resolv.conf` and the log are compared. Renewals without a change, also of a lease of 1 s:
   no message, no write, and at least 5 s between two requests. The test also pulls the cable out through QEMU's monitor:

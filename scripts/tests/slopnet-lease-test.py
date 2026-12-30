@@ -514,6 +514,28 @@ def test_quiet(guest: Guest, network: Network) -> None:
     check("and the address stays", guest.addresses() == ["192.168.7.50/24"], guest.addresses())
 
 
+def test_router_outside(guest: Guest, network: Network) -> None:
+    """A router that is not in the subnet of the address, as some providers have it."""
+    for mask, router, length in (("255.255.255.0", "10.1.1.1", 24),
+                                 ("255.255.255.255", "10.9.0.1", 32)):
+        network.mask, network.router = mask, router
+        # A new start: with an address of the lease before, the kernel could accept the router.
+        guest.run("slopctl restart dhcp")
+        line = f"bound 10.9.0.50/{length} via {router} lease 86400"
+        guest.wait(lambda: guest.said()[-1] == line, 6)
+        check(f"the router {router} for 10.9.0.50/{length} is set",
+              guest.said()[-1] == line and guest.routers() == [router] and
+              guest.addresses() == [f"10.9.0.50/{length}"], (guest.said(), guest.state()))
+        network.pings.clear()
+        out = guest.run("slopnet ping -c 1 -W 2 8.8.8.8")
+        check("and gets the packets", network.pings == [(router, "8.8.8.8")] and
+              "8.8.8.8: 1 sent, 1 received" in out, (network.pings, out))
+        network.pings.clear()
+        out = guest.run(f"slopnet ping -c 1 -W 2 {router}")
+        check("and answers itself", network.pings == [(router, router)] and
+              f"{router}: 1 sent, 1 received" in out, (network.pings, out))
+
+
 def main() -> int:
     with tempfile.TemporaryDirectory(prefix="slopnet-") as directory:
         network = Network(Path(directory))
@@ -526,6 +548,7 @@ def main() -> int:
             test_renewal(guest, network)
             test_quiet(guest, network)
             test_link(guest, network)
+            test_router_outside(guest, network)
             guest.runner.stdin.write(b"slopctl poweroff\n")
             guest.runner.stdin.flush()
         except (RuntimeError, OSError) as error:

@@ -63,6 +63,7 @@
 #define RT_SCOPE_LINK     253
 #define RT_SCOPE_HOST     254
 #define RTN_UNICAST 1
+#define RTNH_F_ONLINK 4 /* the gateway is on the link, whatever the addresses say */
 
 struct nlmsghdr {
     uint32_t nlmsg_len;

@@ -186,7 +186,7 @@ static int route_show(void)
 /* One request about one route: type RTM_NEWROUTE, with NLM_F_* flags, or RTM_DELROUTE. */
 static int change(uint16_t type, int flags, const struct slop_addr *dst, int dst_len,
                   const struct slop_addr *gateway, unsigned int index, unsigned int metric,
-                  int protocol)
+                  int protocol, uint32_t route_flags)
 {
     struct nl nl;
     struct nlreq req;
@@ -202,6 +202,7 @@ static int change(uint16_t type, int flags, const struct slop_addr *dst, int dst
     rt.rtm_dst_len = (uint8_t)dst_len;
     rt.rtm_table = RT_TABLE_MAIN;
     rt.rtm_type = RTN_UNICAST;
+    rt.rtm_flags = route_flags;
     if (type == RTM_NEWROUTE) {
         rt.rtm_protocol = (uint8_t)protocol;
         rt.rtm_scope = gateway != NULL ? RT_SCOPE_UNIVERSE : RT_SCOPE_LINK;
@@ -233,7 +234,7 @@ int net_route_change(int add, const struct slop_addr *dst, int dst_len,
                      unsigned int metric, int protocol)
 {
     return change(add ? RTM_NEWROUTE : RTM_DELROUTE, add ? NLM_F_CREATE | NLM_F_EXCL : 0, dst,
-                  dst_len, gateway, index, metric, protocol);
+                  dst_len, gateway, index, metric, protocol, 0);
 }
 
 /* Keep the first IPv4 default route without a metric: the one that a new one meets. */
@@ -255,9 +256,12 @@ int net_dhcp_route_set(const struct slop_addr *gateway, unsigned int index)
     struct slop_addr any = { AF_INET, { 0 } };
     struct route now;
     struct nl nl;
-    int ret = change(RTM_NEWROUTE, NLM_F_CREATE | NLM_F_EXCL, &any, 0, gateway, index, 0,
-                     RTPROT_DHCP);
+    int ret;
 
+    /* The server says that this router is there. It may be outside the subnet, and with the
+     * mask /32 it always is; the kernel refuses such a router without this flag. */
+    ret = change(RTM_NEWROUTE, NLM_F_CREATE | NLM_F_EXCL, &any, 0, gateway, index, 0,
+                 RTPROT_DHCP, RTNH_F_ONLINK);
     if (ret != -EEXIST)
         return ret;
     memset(&now, 0, sizeof now);
@@ -275,7 +279,8 @@ int net_dhcp_route_set(const struct slop_addr *gateway, unsigned int index)
     if (now.protocol != RTPROT_DHCP)
         return -EEXIST;
     /* The kernel changes the route in one step: there is a default route all the time. */
-    return change(RTM_NEWROUTE, NLM_F_REPLACE, &any, 0, gateway, index, 0, RTPROT_DHCP);
+    return change(RTM_NEWROUTE, NLM_F_REPLACE, &any, 0, gateway, index, 0, RTPROT_DHCP,
+                  RTNH_F_ONLINK);
 }
 
 /* Zero the host bits so "10.0.2.15/24" names the network 10.0.2.0/24. */

@@ -137,7 +137,9 @@ A renewed lease may have another router, mask or name server. What is new is set
 it replaces goes, so the interface always has its address, and always a default route if only
 the router changes. Without a router in the new lease the old default route goes. If the
 interface already has a default route that is not from DHCP, or another interface has one, that
-one stays and an error says so.
+one stays and an error says so. The router may be outside the subnet of the address, also with the
+mask /32: the route says that it is on this interface (`RTNH_F_ONLINK`). For a `gateway` in
+a configuration file that is still an error, because there it is more likely a typing mistake.
 
 While a lease is applied and has option 6 (DNS servers), the command replaces
 `/etc/resolv.conf` with the lease's nameservers. On lease expiry, a NAK, or exit after
