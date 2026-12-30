@@ -46,6 +46,13 @@ This command applies the boot configuration (see below). It brings `lo` up, then
 configured interface with its addresses and default routes, and writes
 `/etc/resolv.conf` if any nameserver is configured. An address or route that already
 exists counts as done, so running it twice is harmless. It prints nothing on success.
+
+After a change of the files `slopnet up` removes what no file names any more: the addresses that an earlier
+`slopnet up` has set, and the default route of a configured interface. With `method = static` this includes what
+`slopnet dhcp` has left. It does not end a DHCP client that still runs, so after such a change restart the service:
+`slopctl restart network`. An address that was added with `slopnet addr add` stays. But when Linux removes the first address of a
+subnet, it also removes later ones of the same subnet.
+
 `-n` checks the files and prints the plan instead of applying it:
 
 ```

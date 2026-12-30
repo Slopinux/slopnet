@@ -34,9 +34,18 @@ static const char *scope_name(uint8_t scope, char *buf)
     }
 }
 
-static int show_one(const struct nlmsg *msg, void *ctx)
+/* An address of an interface, as the kernel reports it. */
+struct address {
+    unsigned int index;
+    int prefix;
+    uint8_t scope;
+    uint8_t protocol; /* who has set it */
+    struct slop_addr addr;
+};
+
+/* 1 with the address in a, 0 for any other message, -EBADMSG if it is malformed. */
+static int read_address(const struct nlmsg *msg, struct address *a)
 {
-    struct addr_show *show = ctx;
     struct slop_cursor body = msg->body;
     struct ifaddrmsg info;
     struct nlattr attr;
@@ -44,9 +53,6 @@ static int show_one(const struct nlmsg *msg, void *ctx)
     struct slop_addr address;
     int have_local = 0;
     int have_address = 0;
-    char name[IF_NAMESIZE];
-    char text[INET6_ADDRSTRLEN];
-    char scope[8];
     int ret;
 
     if (msg->type != RTM_NEWADDR)
@@ -56,10 +62,13 @@ static int show_one(const struct nlmsg *msg, void *ctx)
         return -EBADMSG;
     if (info.ifa_family != AF_INET && info.ifa_family != AF_INET6)
         return 0;
+    memset(a, 0, sizeof *a);
     memset(&local, 0, sizeof local);
     memset(&address, 0, sizeof address);
     local.family = address.family = info.ifa_family;
     while ((ret = nl_attr_next(&body, &attr)) == 1) {
+        if (attr.type == IFA_PROTO && attr.value.len == 1)
+            slop_cur_bytes(&attr.value, &a->protocol, 1);
         if (attr.value.len != net_addr_len(info.ifa_family))
             continue;
         if (attr.type == IFA_LOCAL) {
@@ -74,23 +83,56 @@ static int show_one(const struct nlmsg *msg, void *ctx)
         return -EBADMSG;
     if (!have_local && !have_address)
         return 0;
-    if (show->only != 0 && info.ifa_index != show->only)
-        return 0;
-    if (if_indextoname(info.ifa_index, name) == NULL)
-        (void)snprintf(name, sizeof name, "if%u", (unsigned int)info.ifa_index);
+    a->index = info.ifa_index;
+    a->prefix = info.ifa_prefixlen;
+    a->scope = info.ifa_scope;
     /* IFA_LOCAL is the interface's own address; IFA_ADDRESS is the peer on
-     * point-to-point links, so the local one is shown when both exist. */
-    (void)printf("%s %s %s/%u scope=%s\n", name, info.ifa_family == AF_INET ? "inet" : "inet6",
-                 net_addr_text(have_local ? &local : &address, text),
-                 (unsigned int)info.ifa_prefixlen, scope_name(info.ifa_scope, scope));
+     * point-to-point links, so the local one counts when both exist. */
+    a->addr = have_local ? local : address;
+    return 1;
+}
+
+static int show_one(const struct nlmsg *msg, void *ctx)
+{
+    struct addr_show *show = ctx;
+    struct address a;
+    char name[IF_NAMESIZE];
+    char text[INET6_ADDRSTRLEN];
+    char scope[8];
+    int ret = read_address(msg, &a);
+
+    if (ret <= 0)
+        return ret;
+    if (show->only != 0 && a.index != show->only)
+        return 0;
+    if (if_indextoname(a.index, name) == NULL)
+        (void)snprintf(name, sizeof name, "if%u", a.index);
+    (void)printf("%s %s %s/%d scope=%s\n", name, a.addr.family == AF_INET ? "inet" : "inet6",
+                 net_addr_text(&a.addr, text), a.prefix, scope_name(a.scope, scope));
     return 0;
 }
 
-static int addr_show(const char *only)
+/* Ask for every address; fn sees each message. 0 or a negative errno. */
+static int dump_addresses(nl_msg_fn fn, void *ctx)
 {
     struct nl nl;
     struct nlreq req;
     struct ifaddrmsg info;
+    int ret = nl_open(&nl);
+
+    if (ret < 0)
+        return ret;
+    memset(&info, 0, sizeof info);
+    info.ifa_family = AF_UNSPEC;
+    nlreq_init(&req, RTM_GETADDR, NLM_F_DUMP);
+    nlreq_put(&req, &info, sizeof info);
+    ret = nl_talk(&nl, &req, fn, ctx);
+    nl_close(&nl);
+    return ret;
+}
+
+static int addr_show(const char *only)
+{
     struct addr_show show = { 0 };
     int ret;
 
@@ -99,17 +141,7 @@ static int addr_show(const char *only)
         if (show.only == 0)
             return NET_FAIL;
     }
-    ret = nl_open(&nl);
-    if (ret < 0) {
-        net_error("netlink: %s", strerror(-ret));
-        return NET_FAIL;
-    }
-    memset(&info, 0, sizeof info);
-    info.ifa_family = AF_UNSPEC;
-    nlreq_init(&req, RTM_GETADDR, NLM_F_DUMP);
-    nlreq_put(&req, &info, sizeof info);
-    ret = nl_talk(&nl, &req, show_one, &show);
-    nl_close(&nl);
+    ret = dump_addresses(show_one, &show);
     if (ret < 0) {
         net_error("listing addresses: %s", strerror(-ret));
         return NET_FAIL;
@@ -119,8 +151,10 @@ static int addr_show(const char *only)
     return NET_OK;
 }
 
-int net_addr_change(int add, const struct slop_addr *addr, int prefix, unsigned int index)
+int net_addr_change(int add, const struct slop_addr *addr, int prefix, unsigned int index,
+                    int protocol)
 {
+    uint8_t mark = (uint8_t)protocol;
     struct nl nl;
     struct nlreq req;
     struct ifaddrmsg info;
@@ -138,9 +172,52 @@ int net_addr_change(int add, const struct slop_addr *addr, int prefix, unsigned 
     nlreq_put(&req, &info, sizeof info);
     nlreq_attr(&req, IFA_LOCAL, addr->bytes, len);
     nlreq_attr(&req, IFA_ADDRESS, addr->bytes, len);
+    if (add && mark != RTPROT_UNSPEC)
+        nlreq_attr(&req, IFA_PROTO, &mark, sizeof mark);
     ret = nl_talk(&nl, &req, NULL, NULL);
     nl_close(&nl);
     return ret;
+}
+
+struct addr_clean {
+    net_stale_addr_fn stale;
+    const void *ctx;
+    int found;
+    struct address first;
+};
+
+static int find_stale(const struct nlmsg *msg, void *ctx)
+{
+    struct addr_clean *clean = ctx;
+    struct address a;
+    int ret = read_address(msg, &a);
+
+    if (ret <= 0)
+        return ret;
+    if (!clean->found && (a.protocol == RTPROT_STATIC || a.protocol == RTPROT_DHCP) &&
+        clean->stale(clean->ctx, a.index, &a.addr, a.prefix, a.protocol)) {
+        clean->found = 1;
+        clean->first = a;
+    }
+    return 0;
+}
+
+int net_addr_clean(net_stale_addr_fn stale, const void *ctx)
+{
+    struct addr_clean clean = { stale, ctx, 0, { 0 } };
+    int ret;
+
+    /* One at a time: with an address the kernel may remove others of its subnet. */
+    for (;;) {
+        clean.found = 0;
+        ret = dump_addresses(find_stale, &clean);
+        if (ret < 0 || !clean.found)
+            return ret;
+        ret = net_addr_change(0, &clean.first.addr, clean.first.prefix, clean.first.index,
+                              RTPROT_UNSPEC);
+        if (ret < 0 && ret != -EADDRNOTAVAIL) /* somebody else was faster */
+            return ret;
+    }
 }
 
 int cmd_addr(int argc, char **argv)
@@ -174,7 +251,7 @@ int cmd_addr(int argc, char **argv)
     index = net_ifindex(argv[4]);
     if (index == 0)
         return NET_FAIL;
-    ret = net_addr_change(add, &addr, prefix, index);
+    ret = net_addr_change(add, &addr, prefix, index, RTPROT_UNSPEC);
     if (ret < 0) {
         net_error("%s %s on %s: %s", add ? "add" : "del", argv[2], argv[4], strerror(-ret));
         return NET_FAIL;

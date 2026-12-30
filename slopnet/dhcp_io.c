@@ -154,7 +154,7 @@ static int remove_address(const char *iface, unsigned int index, const struct dh
     int ret;
 
     to_addr(l->addr, &addr);
-    ret = net_addr_change(0, &addr, l->prefix, index);
+    ret = net_addr_change(0, &addr, l->prefix, index, RTPROT_UNSPEC);
     if (ret < 0 && ret != -EADDRNOTAVAIL)
         net_error("dhcp: %s: addr del %s/%d: %s", iface, net_addr_text(&addr, text),
                   l->prefix, strerror(-ret));
@@ -175,7 +175,7 @@ static void apply(const char *iface, unsigned int index, const struct dhcp_lease
      * changes here (another address comes after remove_lease), and the interface has its
      * address and a route all the time. */
     to_addr(l->addr, &addr);
-    now.address = net_addr_change(1, &addr, l->prefix, index);
+    now.address = net_addr_change(1, &addr, l->prefix, index, RTPROT_DHCP);
     if (now.address == -EEXIST)
         now.address = 0;
     if (l->have_router) {

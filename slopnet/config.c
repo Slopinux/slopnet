@@ -9,6 +9,8 @@
  * The syntax and limits are those of sloplibc's shared parser (slopconfig.h, D-049);
  * slopnet adds the keys above, the root-ownership check and a refusal of symlinks.
  * `lo` is always brought up. Every file is read and checked before anything changes.
+ * What an earlier `slopnet up` has set and no file names any more is removed, and with
+ * method = static also what DHCP has left. Addresses of anybody else stay (slopnet-004).
  * Nameservers, if any, replace /etc/resolv.conf. `-n` prints the plan instead.
  */
 
@@ -300,6 +302,55 @@ static int step_failed(int ret, const char *what, const char *name)
     return 0;
 }
 
+static const struct iface_conf *conf_of(const struct net_conf *conf, unsigned int index)
+{
+    char name[IF_NAMESIZE];
+
+    if (if_indextoname(index, name) == NULL)
+        return NULL;
+    for (int i = 0; i < conf->nifaces; i++)
+        if (strcmp(conf->iface[i].name, name) == 0)
+            return &conf->iface[i];
+    return NULL;
+}
+
+/* What DHCP has set belongs to `slopnet dhcp`, which can also run without a file. */
+static int is_dhcp(const struct iface_conf *ifc, int protocol)
+{
+    return protocol == RTPROT_DHCP && (ifc == NULL || ifc->dhcp);
+}
+
+static int stale_addr(const void *ctx, unsigned int index, const struct slop_addr *addr,
+                      int prefix, int protocol)
+{
+    const struct iface_conf *ifc = conf_of(ctx, index);
+
+    if (is_dhcp(ifc, protocol))
+        return 0;
+    for (int i = 0; ifc != NULL && i < ifc->naddrs; i++)
+        if (ifc->prefix[i] == prefix && ifc->addr[i].family == addr->family &&
+            memcmp(ifc->addr[i].bytes, addr->bytes, net_addr_len(addr->family)) == 0)
+            return 0;
+    return 1;
+}
+
+static int stale_route(const void *ctx, unsigned int index, const struct slop_addr *gateway,
+                       int protocol)
+{
+    const struct iface_conf *ifc = conf_of(ctx, index);
+    const struct slop_addr *wanted;
+
+    if (is_dhcp(ifc, protocol))
+        return 0;
+    if (ifc == NULL)
+        return 0; /* `slopnet route add` may have set it */
+    if (gateway->family == AF_INET ? !ifc->have_gw4 : !ifc->have_gw6)
+        return 1;
+    wanted = gateway->family == AF_INET ? &ifc->gw4 : &ifc->gw6;
+    return protocol != RTPROT_STATIC ||
+           memcmp(wanted->bytes, gateway->bytes, net_addr_len(gateway->family)) != 0;
+}
+
 static int apply(const struct net_conf *conf)
 {
     char text[INET6_ADDRSTRLEN];
@@ -308,6 +359,8 @@ static int apply(const struct net_conf *conf)
 
     if (lo == 0 || step_failed(net_link_set_up(lo, 1), "link up", "lo"))
         failed = 1;
+    failed |= step_failed(net_addr_clean(stale_addr, conf), "remove", "old addresses");
+    failed |= step_failed(net_route_clean(stale_route, conf), "remove", "old default routes");
     for (int i = 0; i < conf->nifaces; i++) {
         const struct iface_conf *ifc = &conf->iface[i];
         unsigned int index = net_ifindex(ifc->name);
@@ -322,7 +375,8 @@ static int apply(const struct net_conf *conf)
         }
         /* An existing address or route (EEXIST) means it is already configured. */
         for (int a = 0; a < ifc->naddrs; a++)
-            failed |= step_failed(net_addr_change(1, &ifc->addr[a], ifc->prefix[a], index),
+            failed |= step_failed(net_addr_change(1, &ifc->addr[a], ifc->prefix[a], index,
+                                                  RTPROT_STATIC),
                                   "addr add", net_addr_text(&ifc->addr[a], text));
         if (ifc->have_gw4) {
             struct slop_addr any = { AF_INET, { 0 } };
