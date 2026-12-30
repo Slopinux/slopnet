@@ -51,6 +51,9 @@ int net_addr_change(int add, const struct slop_addr *addr, int prefix, unsigned 
 int net_route_change(int add, const struct slop_addr *dst, int dst_len,
                      const struct slop_addr *gateway, unsigned int index,
                      unsigned int metric, int protocol);
+/* Make `gateway` the IPv4 default route of `slopnet dhcp` (proto dhcp). It replaces an
+ * older one of the same interface; -EEXIST if somebody else has set another one. */
+int net_dhcp_route_set(const struct slop_addr *gateway, unsigned int index);
 
 #define NET_RESOLV_CONF "/etc/resolv.conf"
 /* Replace the resolv.conf file `path` with these nameservers: PATH.slopnet is

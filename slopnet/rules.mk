@@ -2,11 +2,12 @@
 
 .PHONY: slopnet slopnet-test slopnet-parser-test slopnet-unit slopnet-fuzz slopnet-initramfs \
     slopnet-dhcp-initramfs slopnet-initramfs-test run-test-slopnet run-test-slopnet-dhcp \
+    slopnet-lease-initramfs run-test-slopnet-lease \
     net-kernel-selection-force
 
 ALL_TARGETS += $(SLOPNET_AUDIT)
 CHECK_TARGETS += slopnet-test slopnet-unit slopnet-fuzz slopnet-initramfs-test
-QEMU_SUITES += run-test-slopnet run-test-slopnet-dhcp
+QEMU_SUITES += run-test-slopnet run-test-slopnet-dhcp run-test-slopnet-lease
 
 $(OBJ)/slopnet/%.o: slopnet/%.c
 	@mkdir -p $(dir $@)
@@ -65,6 +66,7 @@ $(NET_KMODS)/load-order: $(SCRIPTS)/kernel-module.py $(SCRIPTS)/kernel-version.p
 
 slopnet-initramfs: $(SLOPNET_INITRAMFS)
 slopnet-dhcp-initramfs: $(SLOPNET_DHCP_INITRAMFS)
+slopnet-lease-initramfs: $(SLOPNET_LEASE_INITRAMFS)
 
 # $(1): the image, $(2): its units, $(3): the overlay with eth0's configuration.
 define SLOPNET_IMAGE
@@ -77,6 +79,7 @@ $(1): $(SDK_IMAGE) $(SLOPNET_AUDIT) $(NET_KMODS)/load-order scripts/make-slopnet
 endef
 $(eval $(call SLOPNET_IMAGE,$(SLOPNET_INITRAMFS),$(SLOPNET_CONFIG),$(SLOPNET_GUEST)-static))
 $(eval $(call SLOPNET_IMAGE,$(SLOPNET_DHCP_INITRAMFS),$(SLOPNET_DHCP_CONFIG),$(SLOPNET_GUEST)-dhcp))
+$(eval $(call SLOPNET_IMAGE,$(SLOPNET_LEASE_INITRAMFS),$(SLOPNET_DHCP_CONFIG),$(SLOPNET_GUEST)-lease))
 
 # QEMU user networking with a virtio card; the runner serves TCP on the host side.
 run-test-slopnet: $(SLOPNET_INITRAMFS)
@@ -90,6 +93,13 @@ run-test-slopnet-dhcp: $(SLOPNET_DHCP_INITRAMFS)
 	    INITRAMFS="$(SLOPNET_DHCP_INITRAMFS)" TIMEOUT="$(TIMEOUT)" \
 	    RUN_QEMU="$(SCRIPTS)/run-qemu.sh" LABEL="QEMU boot (slopnet DHCP)" \
 	    $(PYTHON) scripts/tests/slopnet-qemu-test.py
+
+# `slopnet dhcp` against a server of its own, which changes its answers. It waits for many
+# renewals, so it needs more time than a boot.
+run-test-slopnet-lease: $(SLOPNET_LEASE_INITRAMFS)
+	@BUILD="$(BUILD)" KERNEL="$(KERNEL)" PYTHON="$(PYTHON)" \
+	    INITRAMFS="$(SLOPNET_LEASE_INITRAMFS)" TIMEOUT=600 RUN_QEMU="$(SCRIPTS)/run-qemu.sh" \
+	    $(PYTHON) scripts/tests/slopnet-lease-test.py
 
 slopnet-test: $(SLOPNET_AUDIT) $(SLOPNET_PARSER_TEST_AUDIT)
 	@BUILD="$(BUILD)" HOSTCAPS="$(CURDIR)/$(SCRIPTS)/hostcaps.py" \

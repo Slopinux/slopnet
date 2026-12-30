@@ -34,9 +34,9 @@ Only verified facts, current state only: replace outdated text, do not add a log
   (`sdk/hostcaps.py`, D-084; AGENTS.md §7). sloplibc has no `struct timeval`,
   so a C caller of `SO_RCVTIMEO`/`SO_SNDTIMEO` declares it itself (docs/slopnet/README.md shows
   `poll` instead).
-- The `slopnet dhcp` QEMU test runs against QEMU's built-in DHCP server only; renewal,
-  rebinding, NAK and expiry are covered by the simulated-clock host test, not by a
-  real server. The DHCP boot checks that stopping the client removes its lease and
+- `run-test-slopnet-dhcp` runs against QEMU's built-in DHCP server, and `run-test-slopnet-lease`
+  against one of its own, which tests renewal and expiry. Rebinding is covered by the
+  simulated-clock host test only. The DHCP boot checks that stopping the client removes its lease and
   restores the configured resolver (D-187); SIGKILL or a crash still leaves lease
   state behind because they cannot be caught.
 

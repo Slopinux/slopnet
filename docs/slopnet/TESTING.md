@@ -59,6 +59,14 @@ STATUS.md for a result from before 2026-12-22 mean [STATUS-ARCHIVE.md](https://g
   the guest stops the `dhcp` unit with `slopctl stop dhcp` and checks that the lease
   address and default route are gone and that `/etc/resolv.conf` lists `10.0.2.4`
   instead of the lease's `10.0.2.3` (issue #138, D-187).
+- `make run-test-slopnet-lease` — the same image with `method = dhcp`, but the other end of the
+  virtio card is the test program itself (`scripts/tests/slopnet-lease-test.py`): a DHCP server
+  and routers on raw Ethernet frames, through a pair of Unix sockets of QEMU's `dgram` network
+  (QEMU 7.2 or newer). It decides what each answer says and sees every request. The guest runs the
+  commands that come over the serial console (`tests/slopnet/guest-lease`). Renewals with
+  another router, mask or name server, without a router, and with a router that the kernel refuses; a
+  default route of somebody else; and the end of a lease. Each time the addresses, default routes,
+  `/etc/resolv.conf` and the log are compared.
 - `tests/slopnet/boot.sl`, in a booted Slopinux in QEMU without a driver for a network card
   (D-240) — what root can do to `lo`: up and down, addresses and routes added, listed, refused
   twice and deleted, `ping`, `slopnet up` from files in `/etc/slop/slopnet`, `/etc/resolv.conf`
@@ -73,7 +81,7 @@ STATUS.md for a result from before 2026-12-22 mean [STATUS-ARCHIVE.md](https://g
 `make check` runs `slopnet-test`, `slopnet-unit`, `slopnet-fuzz`, `slopnet-initramfs-test`, GCC's
 analyzer for every C source, a second build of `slopnet` and `slopnet-parser-test`, and the check that
 `slopnet-parser-test` has UBSan traps and links the UBSan library. `make run-tests` boots
-`run-test-slopnet`, `run-test-slopnet-dhcp` and `boot.sl`.
+`run-test-slopnet`, `run-test-slopnet-dhcp`, `run-test-slopnet-lease` and `boot.sl`.
 
 ## Suites that stay in Slopinux/slopinux
 

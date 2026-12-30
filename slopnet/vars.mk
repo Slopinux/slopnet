@@ -31,5 +31,7 @@ SLOPNET_GUEST        := tests/slopnet/guest
 # Criterion 7: the same image, but eth0 is configured by `slopnet dhcp`.
 SLOPNET_DHCP_INITRAMFS := $(BUILD)/slopnet-dhcp-initramfs.cpio
 SLOPNET_DHCP_CONFIG    := config/slop/services-net-dhcp
+# The same units again, for a DHCP server whose answers change.
+SLOPNET_LEASE_INITRAMFS := $(BUILD)/slopnet-lease-initramfs.cpio
 NET_MODULES          := virtio_pci virtio_net
 NET_KMODS            := $(BUILD)/kmods-net

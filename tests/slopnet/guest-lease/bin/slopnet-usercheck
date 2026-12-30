@@ -1,0 +1,3 @@
+#!/bin/slopsh
+# slopsh-version: 1
+# This image has no server for the checks as an ordinary user.

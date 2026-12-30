@@ -1,0 +1,10 @@
+#!/bin/slopsh
+# slopsh-version: 1
+# The guest's side of scripts/tests/slopnet-lease-test.py: run each line that comes over the
+# serial console, and say when it has ended and with which status.
+
+echo ready
+while read -r line; do
+    eval "$line"
+    echo "end $?"
+done </dev/console

@@ -124,8 +124,17 @@ file says `method = dhcp`. It runs until it is stopped: the image runs it as a
 
 ```
 slopnet dhcp: IFACE: bound ADDR/LEN [via ROUTER] lease SECONDS|infinite
-slopnet dhcp: IFACE: lease of ADDR ended; address removed
+slopnet dhcp: IFACE: lease of ADDR ended[; address removed]
 ```
+
+The log says only what was done: `via ROUTER` is there only if that is the default route
+now, and `address removed` only if the command removed it. An error comes before the line.
+
+A renewed lease may have another router, mask or name server. What is new is set before what
+it replaces goes, so the interface always has its address, and always a default route if only
+the router changes. Without a router in the new lease the old default route goes. If the
+interface already has a default route that is not from DHCP, or another interface has one, that
+one stays and an error says so.
 
 While a lease is applied and has option 6 (DNS servers), the command replaces
 `/etc/resolv.conf` with the lease's nameservers. On lease expiry, a NAK, or exit after
@@ -324,6 +333,8 @@ int slop_tcp_connect_addrs(const struct slop_addr *addrs, size_t count,
 - `make resolv-host-test`: `slop_resolve` and `slop_tcp_connect` against the scripted
   DNS server and TCP servers on loopback, as an ordinary user (see
   [TESTING.md](https://github.com/Slopinux/slopinux/blob/main/docs/TESTING.md)).
+- `make run-test-slopnet-lease`: `slopnet dhcp` in QEMU against a DHCP server of the test's own,
+  which changes its answers ([TESTING.md](TESTING.md)).
 - `make run-test-slopnet` and `make run-test-slopnet-dhcp`: QEMU boots with a virtio
   card on QEMU user networking, configured statically or by DHCP. Lookups and TCP
   connections run as root and again as the test account `sloptest` (uid 1000), also

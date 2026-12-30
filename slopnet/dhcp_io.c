@@ -9,7 +9,7 @@
  * (/etc/resolv.conf), renews and rebinds it, and removes the address and route when
  * the lease ends or the server refuses it. It prints one line per change:
  *   slopnet dhcp: IFACE: bound ADDR/LEN [via ROUTER] lease SECONDS|infinite
- *   slopnet dhcp: IFACE: lease of ADDR ended; address removed
+ *   slopnet dhcp: IFACE: lease of ADDR ended[; address removed]
  * Exit 1 on errors that stop it (no interface, no socket), 2 on usage errors.
  *
  * Messages go over an ordinary UDP socket bound to port 68 on the interface
@@ -100,28 +100,73 @@ static int open_socket(const char *iface)
     return fd;
 }
 
+/* The lease whose address, route and name servers are set now. A renewed lease with
+ * another mask or router replaces what this one says. */
+static struct dhcp_lease set;
+static int have_set;
+
+static void remove_route(const struct dhcp_lease *l, unsigned int index)
+{
+    struct slop_addr any = { AF_INET, { 0 } };
+    struct slop_addr router;
+
+    to_addr(l->router, &router);
+    /* The kernel may have dropped the route already; that is fine. */
+    (void)net_route_change(0, &any, 0, &router, index, 0, RTPROT_DHCP);
+}
+
+/* 1 if the address is removed, 0 if it was not there or an error is printed. */
+static int remove_address(const char *iface, unsigned int index, const struct dhcp_lease *l)
+{
+    struct slop_addr addr;
+    char text[INET6_ADDRSTRLEN];
+    int ret;
+
+    to_addr(l->addr, &addr);
+    ret = net_addr_change(0, &addr, l->prefix, index);
+    if (ret < 0 && ret != -EADDRNOTAVAIL)
+        net_error("dhcp: %s: addr del %s/%d: %s", iface, net_addr_text(&addr, text),
+                  l->prefix, strerror(-ret));
+    return ret == 0;
+}
+
 static void apply(const char *iface, unsigned int index, const struct dhcp_lease *l)
 {
     struct slop_addr addr;
-    struct slop_addr any = { AF_INET, { 0 } };
     struct slop_addr router;
     struct slop_addr dns[DHCP_MAX_DNS];
     char text[INET6_ADDRSTRLEN];
     char rtext[INET6_ADDRSTRLEN];
+    int address;
+    int route = 0;
     int ret;
 
+    /* First what is new, then away with what it replaces: only the mask or the router
+     * changes here (another address comes after remove_lease), and the interface has its
+     * address and a route all the time. */
     to_addr(l->addr, &addr);
-    ret = net_addr_change(1, &addr, l->prefix, index);
-    if (ret < 0 && ret != -EEXIST)
+    address = net_addr_change(1, &addr, l->prefix, index);
+    if (address == -EEXIST)
+        address = 0;
+    if (address < 0)
         net_error("dhcp: %s: addr add %s/%d: %s", iface, net_addr_text(&addr, text),
-                  l->prefix, strerror(-ret));
+                  l->prefix, strerror(-address));
     if (l->have_router) {
         to_addr(l->router, &router);
-        ret = net_route_change(1, &any, 0, &router, index, 0, RTPROT_DHCP);
-        if (ret < 0 && ret != -EEXIST)
+        route = net_dhcp_route_set(&router, index);
+        if (route < 0)
             net_error("dhcp: %s: route add default via %s: %s", iface,
-                      net_addr_text(&router, rtext), strerror(-ret));
+                      net_addr_text(&router, rtext),
+                      route == -EEXIST ? "there is another default route" :
+                                         strerror(-route));
     }
+    if (have_set && set.have_router &&
+        (!l->have_router || (route < 0 && memcmp(set.router, l->router, 4) != 0)))
+        remove_route(&set, index);
+    if (have_set && set.prefix != l->prefix)
+        (void)remove_address(iface, index, &set);
+    set = *l;
+    have_set = 1;
     if (l->ndns > 0) {
         for (int i = 0; i < l->ndns; i++)
             to_addr(l->dns[i], &dns[i]);
@@ -133,9 +178,11 @@ static void apply(const char *iface, unsigned int index, const struct dhcp_lease
     } else {
         restore_resolver();
     }
+    if (address < 0)
+        return;
     (void)printf("slopnet dhcp: %s: bound %s/%d", iface, net_addr_text(&addr, text),
                  l->prefix);
-    if (l->have_router)
+    if (l->have_router && route == 0)
         (void)printf(" via %s", net_addr_text(&router, rtext));
     if (l->lease == DHCP_INFINITE)
         (void)printf(" lease infinite\n");
@@ -147,26 +194,19 @@ static void apply(const char *iface, unsigned int index, const struct dhcp_lease
 static void remove_lease(const char *iface, unsigned int index, const struct dhcp_lease *l)
 {
     struct slop_addr addr;
-    struct slop_addr any = { AF_INET, { 0 } };
-    struct slop_addr router;
     char text[INET6_ADDRSTRLEN];
-    int ret;
+    int removed;
 
     /* Restore the configured resolver first: if a slow cleanup is interrupted
      * during the netlink requests, the lease's nameservers must not remain. */
     restore_resolver();
+    if (l->have_router)
+        remove_route(l, index);
+    removed = remove_address(iface, index, l);
+    have_set = 0;
     to_addr(l->addr, &addr);
-    if (l->have_router) {
-        to_addr(l->router, &router);
-        /* The kernel may have dropped the route already; that is fine. */
-        (void)net_route_change(0, &any, 0, &router, index, 0, RTPROT_DHCP);
-    }
-    ret = net_addr_change(0, &addr, l->prefix, index);
-    if (ret < 0 && ret != -EADDRNOTAVAIL)
-        net_error("dhcp: %s: addr del %s/%d: %s", iface, net_addr_text(&addr, text),
-                  l->prefix, strerror(-ret));
-    (void)printf("slopnet dhcp: %s: lease of %s ended; address removed\n", iface,
-                 net_addr_text(&addr, text));
+    (void)printf("slopnet dhcp: %s: lease of %s ended%s\n", iface,
+                 net_addr_text(&addr, text), removed ? "; address removed" : "");
     (void)fflush(stdout);
 }
 
