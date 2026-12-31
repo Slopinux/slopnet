@@ -51,7 +51,20 @@ int net_link_set_up(unsigned int index, int up);
 int net_link_mac(unsigned int index, uint8_t *mac, size_t size);
 /* 1 if an interface is up and has a carrier, 0 if not, or a negative errno. */
 int net_link_ready(unsigned int index);
-int net_addr_change(int add, const struct slop_addr *addr, int prefix, unsigned int index);
+/* `protocol` marks a new address with who has set it, as in a route (RTPROT_*, slopnet-004). */
+int net_addr_change(int add, const struct slop_addr *addr, int prefix, unsigned int index,
+                    int protocol);
+/* What to do with an address that has one of slopnet's marks: nothing, remove it, or make it one of
+ * `slopnet up`, because DHCP has left the same address that is now in a file. */
+enum { NET_ADDR_KEEP, NET_ADDR_REMOVE, NET_ADDR_TAKE };
+typedef int (*net_stale_addr_fn)(const void *ctx, unsigned int index,
+                                 const struct slop_addr *addr, int prefix, int protocol);
+/* Do that with all addresses. The kernel removes the routes of a removed one with it. */
+int net_addr_clean(net_stale_addr_fn stale, const void *ctx);
+/* The same for default routes without a metric of our own. */
+typedef int (*net_stale_route_fn)(const void *ctx, unsigned int index,
+                                  const struct slop_addr *gateway, int protocol);
+int net_route_clean(net_stale_route_fn stale, const void *ctx);
 /* A route is removed only if it has this protocol, or with RTPROT_UNSPEC any. */
 int net_route_change(int add, const struct slop_addr *dst, int dst_len,
                      const struct slop_addr *gateway, unsigned int index,

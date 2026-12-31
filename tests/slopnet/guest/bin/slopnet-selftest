@@ -360,6 +360,70 @@ if [ "$mode" = static ]; then
         has "resolv.conf written under umask $mask lists the nameserver" \
             "nameserver 10.0.2.3" cat /etc/resolv.conf
     done
+
+    # Another configuration: `slopnet up` removes what the old one has set, and only that.
+    conf=/etc/slop/slopnet/eth0.conf
+    expect 0 "add an address by hand" slopnet addr add 10.9.0.16/24 dev eth0
+    printf 'address = 10.0.2.17/24\ngateway = 10.0.2.2\n' >"$conf"
+    expect 0 "slopnet up with another address" slopnet up
+    has "the new address is there" "eth0 inet 10.0.2.17/24 scope=global" slopnet addr show eth0
+    lacks "the old IPv4 address is gone" "10.0.2.15" slopnet addr show eth0
+    lacks "the old IPv6 address is gone" "fec0::15" slopnet addr show eth0
+    has "the address from hand stays" "eth0 inet 10.9.0.16/24 scope=global" slopnet addr show eth0
+    has "the default route is there again" \
+        "inet default via=10.0.2.2 dev=eth0 proto=static scope=global" slopnet route
+    lacks "the old IPv6 default route is gone" "inet6 default via=fec0::2" slopnet route
+    has "TCP with the new address" "slopnet-host-ok" slopnet connect 10.0.2.2 "$port"
+    printf 'address = 10.0.2.17/24\ngateway = 10.0.2.3\n' >"$conf"
+    expect 0 "slopnet up with another gateway" slopnet up
+    has "the new gateway" "inet default via=10.0.2.3 dev=eth0 proto=static scope=global" slopnet route
+    lacks "the old gateway is gone" "via=10.0.2.2" slopnet route
+
+    # From a fixed address to DHCP. The client is then killed and cannot clean up: the way back does it.
+    lease() {
+        printf 'method = dhcp\n' >"$conf"
+        expect 0 "slopnet up for DHCP" slopnet up
+        lacks "the fixed address is gone" "$1" slopnet addr show eth0
+        lacks "the fixed default route is gone" "inet default" slopnet route
+        : >/tmp/dhcp.log
+        slopnet dhcp >/tmp/dhcp.log 2>&1 &
+        client=$!
+        waited=0
+        until grep -F -q "bound 10.0.2.15/24" /tmp/dhcp.log || [ "$waited" -ge 30 ]; do
+            slopbox sleep 1
+            waited=$((waited + 1))
+        done
+        expect 0 "kill the DHCP client" slopbox kill -9 "$client"
+        wait "$client"
+    }
+    lease 10.0.2.17
+    expect 0 "slopnet up beside a lease" slopnet up
+    has "the leased address stays" "eth0 inet 10.0.2.15/24 scope=global" slopnet addr show eth0
+    has "the leased route stays" "inet default via=10.0.2.2 dev=eth0 proto=dhcp scope=global" slopnet route
+    printf 'address = 10.0.2.17/24\ngateway = 10.0.2.2\nnameserver = 10.0.2.3\n' >"$conf"
+    expect 0 "slopnet up with the fixed address again" slopnet up
+    has "the fixed address is back" "eth0 inet 10.0.2.17/24 scope=global" slopnet addr show eth0
+    lacks "the leased address is gone" "10.0.2.15" slopnet addr show eth0
+    has "the fixed default route is back" \
+        "inet default via=10.0.2.2 dev=eth0 proto=static scope=global" slopnet route
+    has "TCP with the fixed address" "slopnet-host-ok" slopnet connect 10.0.2.2 "$port"
+
+    # The fixed address is the leased one. It must belong to the file then, or it would stay for ever.
+    lease 10.0.2.17
+    expect 0 "a second address of the subnet by hand" slopnet addr add 10.0.2.16/24 dev eth0
+    printf 'address = 10.0.2.15/24\ngateway = 10.0.2.2\nnameserver = 10.0.2.3\n' >"$conf"
+    expect 0 "slopnet up with the leased address in the file" slopnet up
+    has "the address is still there" "eth0 inet 10.0.2.15/24 scope=global" slopnet addr show eth0
+    has "the other address of the subnet too" "eth0 inet 10.0.2.16/24 scope=global" slopnet addr show eth0
+    has "the default route is that of the file" \
+        "inet default via=10.0.2.2 dev=eth0 proto=static scope=global" slopnet route
+    has "TCP with the same address" "slopnet-host-ok" slopnet connect 10.0.2.2 "$port"
+    lease 10.0.2.15/24
+    printf 'address = 10.0.2.15/24\ngateway = 10.0.2.2\n' >"$conf"
+    expect 0 "slopnet up with the leased address again" slopnet up
+    rm "$conf"
+    expect 0 "slopnet up without the file" slopnet up
+    lacks "without the file the address is gone" "10.0.2.15" slopnet addr show eth0
 fi
 
 if [ "$mode" = dhcp ]; then

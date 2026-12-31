@@ -99,6 +99,21 @@ contains resolv.conf "$(cat /etc/resolv.conf)" "nameserver 192.0.2.53"
 contains resolv.conf "$(stat /etc/resolv.conf)" "Mode: (0644)"
 refused 1 "nameservers=1 result=problem" check
 
+# What `up` has set goes when the file changes, and nothing else goes.
+slopnet addr add 10.9.4.1/24 dev lo
+printf 'address = 10.9.3.1/24\naddress = 10.9.3.2/24\n' >"$conf/lo.conf"
+slopnet up
+lacks 10.9.1.1 addr show lo
+printf 'address = 10.9.3.2/24\n' >"$conf/lo.conf"
+slopnet up
+lacks 10.9.3.1 addr show lo
+contains addr "$(slopnet addr show lo)" "lo inet 10.9.3.2/24 scope=global"
+rm "$conf/lo.conf"
+slopnet up
+lacks 10.9.3.2 addr show lo
+contains addr "$(slopnet addr show lo)" "lo inet 10.9.4.1/24 scope=global"
+contains addr "$(slopnet addr show lo)" "lo inet 127.0.0.1/8 scope=host"
+
 # Interfaces that are not there, or not for DHCP.
 printf 'method = dhcp\n' >"$conf/none0.conf"
 refused 1 "none0: no such interface" up

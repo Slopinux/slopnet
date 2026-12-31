@@ -45,6 +45,7 @@
 #define IFA_ADDRESS 1
 #define IFA_LOCAL   2
 #define IFA_LABEL   3
+#define IFA_PROTO   11
 
 #define RTA_DST      1
 #define RTA_OIF      4

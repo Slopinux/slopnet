@@ -283,6 +283,54 @@ int net_dhcp_route_set(const struct slop_addr *gateway, unsigned int index)
                   RTNH_F_ONLINK);
 }
 
+struct route_clean {
+    net_stale_route_fn stale;
+    const void *ctx;
+    struct route found; /* family 0: none */
+};
+
+static int find_stale(const struct nlmsg *msg, void *ctx)
+{
+    struct route_clean *clean = ctx;
+    struct route r;
+    int ret = read_route(msg, &r);
+
+    if (ret <= 0)
+        return ret;
+    /* The kernel gives an IPv6 route without a metric this one. */
+    if (clean->found.family == 0 && r.dst_len == 0 && r.have_gateway &&
+        (r.metric == 0 || (r.family == AF_INET6 && r.metric == 1024)) &&
+        (r.protocol == RTPROT_STATIC || r.protocol == RTPROT_DHCP) &&
+        clean->stale(clean->ctx, r.oif, &r.gateway, r.protocol))
+        clean->found = r;
+    return 0;
+}
+
+int net_route_clean(net_stale_route_fn stale, const void *ctx)
+{
+    struct route_clean clean = { stale, ctx, { 0 } };
+    struct slop_addr any;
+    struct nl nl;
+    int ret;
+
+    for (;;) {
+        memset(&clean.found, 0, sizeof clean.found);
+        ret = nl_open(&nl);
+        if (ret < 0)
+            return ret;
+        ret = dump_routes(&nl, find_stale, &clean);
+        nl_close(&nl);
+        if (ret < 0 || clean.found.family == 0)
+            return ret;
+        memset(&any, 0, sizeof any);
+        any.family = clean.found.family;
+        ret = net_route_change(0, &any, 0, &clean.found.gateway, clean.found.oif,
+                               clean.found.metric, clean.found.protocol);
+        if (ret < 0 && ret != -ESRCH) /* somebody else was faster */
+            return ret;
+    }
+}
+
 /* Zero the host bits so "10.0.2.15/24" names the network 10.0.2.0/24. */
 static int host_bits_set(const struct slop_addr *addr, int prefix)
 {

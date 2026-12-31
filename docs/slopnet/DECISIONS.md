@@ -398,3 +398,20 @@ decision file; the rules and the index of all decisions are in
   no ARP probe. If the kernel reports a link that was lost for less than about a second only as
   being there, the client does not notice it. A server whose own address is the old address of the
   client is not heard until the lease ends.
+
+## slopnet-004 — `slopnet up` removes what an earlier configuration has set
+
+- **Date:** 2026-12-31 · **Status:** proposed for review (issue #9).
+- **Problem:** `slopnet up` only added. After a change between DHCP and a fixed address the old address and its route
+  stayed until the next restart of the computer, and `slopnet check` said `ok`.
+- **Choice:** each address gets a mark that says who has set it: `IFA_PROTO` with the numbers that routes use, 4 for
+  `slopnet up` and 16 for `slopnet dhcp`. `slopnet up` first removes the marked addresses that no file names any
+  more, and default routes without a metric with the same marks on interfaces that have a file. What DHCP has set stays with
+  `method = dhcp` and on interfaces without a file. Addresses without a mark belong to somebody else.
+  If a file has the address of an old lease, `slopnet up` replaces only its mark (`NLM_F_REPLACE`). So the connection
+  and other addresses of the subnet stay, and a later change removes the address like any other of a file.
+- **Alternatives:** removing every address of a configured interface would also take what was added by hand. A file in `/run`
+  with what was set can differ from what the kernel has.
+- **Limits:** a default route from `slopnet route add` has the same mark as one from `slopnet up`. Addresses from
+  slopnet 0.1.1 have no mark, so once after the update a restart of the computer is needed. `slopnet up -n` does not
+  show what would be removed.
