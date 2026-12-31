@@ -1,7 +1,8 @@
 # slopnet decisions
 
-Decisions that apply only to slopnet. Numbers are shared with every other
-decision file; the rules and the index of all decisions are in
+Decisions that apply only to slopnet. New ones are numbered `slopnet-NNN`,
+starting at 001. The older `D-NNN` entries keep their numbers; the rules and the
+index of those numbers are in
 [docs/DECISIONS.md](https://github.com/Slopinux/slopinux/blob/main/docs/DECISIONS.md).
 
 ---
