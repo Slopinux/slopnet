@@ -151,8 +151,8 @@ static int addr_show(const char *only)
     return NET_OK;
 }
 
-int net_addr_change(int add, const struct slop_addr *addr, int prefix, unsigned int index,
-                    int protocol)
+static int change(uint16_t type, uint16_t flags, const struct slop_addr *addr, int prefix,
+                  unsigned int index, int protocol)
 {
     uint8_t mark = (uint8_t)protocol;
     struct nl nl;
@@ -167,22 +167,29 @@ int net_addr_change(int add, const struct slop_addr *addr, int prefix, unsigned 
     info.ifa_family = (uint8_t)addr->family;
     info.ifa_prefixlen = (uint8_t)prefix;
     info.ifa_index = index;
-    nlreq_init(&req, add ? RTM_NEWADDR : RTM_DELADDR,
-               (uint16_t)(NLM_F_ACK | (add ? NLM_F_CREATE | NLM_F_EXCL : 0)));
+    nlreq_init(&req, type, (uint16_t)(NLM_F_ACK | flags));
     nlreq_put(&req, &info, sizeof info);
     nlreq_attr(&req, IFA_LOCAL, addr->bytes, len);
     nlreq_attr(&req, IFA_ADDRESS, addr->bytes, len);
-    if (add && mark != RTPROT_UNSPEC)
+    if (mark != RTPROT_UNSPEC)
         nlreq_attr(&req, IFA_PROTO, &mark, sizeof mark);
     ret = nl_talk(&nl, &req, NULL, NULL);
     nl_close(&nl);
     return ret;
 }
 
+int net_addr_change(int add, const struct slop_addr *addr, int prefix, unsigned int index,
+                    int protocol)
+{
+    if (add)
+        return change(RTM_NEWADDR, NLM_F_CREATE | NLM_F_EXCL, addr, prefix, index, protocol);
+    return change(RTM_DELADDR, 0, addr, prefix, index, RTPROT_UNSPEC);
+}
+
 struct addr_clean {
     net_stale_addr_fn stale;
     const void *ctx;
-    int found;
+    int found; /* NET_ADDR_* */
     struct address first;
 };
 
@@ -194,9 +201,8 @@ static int find_stale(const struct nlmsg *msg, void *ctx)
 
     if (ret <= 0)
         return ret;
-    if (!clean->found && (a.protocol == RTPROT_STATIC || a.protocol == RTPROT_DHCP) &&
-        clean->stale(clean->ctx, a.index, &a.addr, a.prefix, a.protocol)) {
-        clean->found = 1;
+    if (clean->found == NET_ADDR_KEEP && (a.protocol == RTPROT_STATIC || a.protocol == RTPROT_DHCP)) {
+        clean->found = clean->stale(clean->ctx, a.index, &a.addr, a.prefix, a.protocol);
         clean->first = a;
     }
     return 0;
@@ -204,17 +210,24 @@ static int find_stale(const struct nlmsg *msg, void *ctx)
 
 int net_addr_clean(net_stale_addr_fn stale, const void *ctx)
 {
-    struct addr_clean clean = { stale, ctx, 0, { 0 } };
+    struct addr_clean clean = { stale, ctx, NET_ADDR_KEEP, { 0 } };
+    const struct address *a = &clean.first;
     int ret;
 
     /* One at a time: with an address the kernel may remove others of its subnet. */
     for (;;) {
-        clean.found = 0;
+        clean.found = NET_ADDR_KEEP;
         ret = dump_addresses(find_stale, &clean);
-        if (ret < 0 || !clean.found)
+        if (ret < 0 || clean.found == NET_ADDR_KEEP)
             return ret;
-        ret = net_addr_change(0, &clean.first.addr, clean.first.prefix, clean.first.index,
-                              RTPROT_UNSPEC);
+        if (clean.found == NET_ADDR_TAKE) {
+            /* The kernel changes the mark of the address that is there. Nothing else is lost. */
+            ret = change(RTM_NEWADDR, NLM_F_REPLACE, &a->addr, a->prefix, a->index, RTPROT_STATIC);
+            if (ret < 0)
+                return ret;
+            continue;
+        }
+        ret = net_addr_change(0, &a->addr, a->prefix, a->index, RTPROT_UNSPEC);
         if (ret < 0 && ret != -EADDRNOTAVAIL) /* somebody else was faster */
             return ret;
     }

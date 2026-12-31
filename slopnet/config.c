@@ -326,12 +326,12 @@ static int stale_addr(const void *ctx, unsigned int index, const struct slop_add
     const struct iface_conf *ifc = conf_of(ctx, index);
 
     if (is_dhcp(ifc, protocol))
-        return 0;
+        return NET_ADDR_KEEP;
     for (int i = 0; ifc != NULL && i < ifc->naddrs; i++)
         if (ifc->prefix[i] == prefix && ifc->addr[i].family == addr->family &&
             memcmp(ifc->addr[i].bytes, addr->bytes, net_addr_len(addr->family)) == 0)
-            return 0;
-    return 1;
+            return protocol == RTPROT_DHCP ? NET_ADDR_TAKE : NET_ADDR_KEEP;
+    return NET_ADDR_REMOVE;
 }
 
 static int stale_route(const void *ctx, unsigned int index, const struct slop_addr *gateway,

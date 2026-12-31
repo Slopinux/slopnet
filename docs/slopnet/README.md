@@ -49,7 +49,8 @@ exists counts as done, so running it twice is harmless. It prints nothing on suc
 
 After a change of the files `slopnet up` removes what no file names any more: the addresses that an earlier
 `slopnet up` has set, and the default route of a configured interface. With `method = static` this includes what
-`slopnet dhcp` has left. It does not end a DHCP client that still runs, so after such a change restart the service:
+`slopnet dhcp` has left. If a file has the same address as a lease that was left, the address stays and belongs to the
+file from then on. It does not end a DHCP client that still runs, so after such a change restart the service:
 `slopctl restart network`. An address that was added with `slopnet addr add` stays. But when Linux removes the first address of a
 subnet, it also removes later ones of the same subnet.
 

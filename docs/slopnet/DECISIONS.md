@@ -408,6 +408,8 @@ decision file; the rules and the index of all decisions are in
   `slopnet up` and 16 for `slopnet dhcp`. `slopnet up` first removes the marked addresses that no file names any
   more, and default routes without a metric with the same marks on interfaces that have a file. What DHCP has set stays with
   `method = dhcp` and on interfaces without a file. Addresses without a mark belong to somebody else.
+  If a file has the address of an old lease, `slopnet up` replaces only its mark (`NLM_F_REPLACE`). So the connection
+  and other addresses of the subnet stay, and a later change removes the address like any other of a file.
 - **Alternatives:** removing every address of a configured interface would also take what was added by hand. A file in `/run`
   with what was set can differ from what the kernel has.
 - **Limits:** a default route from `slopnet route add` has the same mark as one from `slopnet up`. Addresses from
